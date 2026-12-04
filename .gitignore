@@ -1,0 +1,7 @@
+Bopl Battle/
+bopl-code-decompiled/
+BoplDraft-v0.2.0/build/
+*.dll
+*.exe
+*.pdb
+*.log

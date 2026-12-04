@@ -1,0 +1,236 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using BoplDraft;
+
+public static class CoreTests {
+ static int checks = 0;
+ static void Check(bool test, string name) { checks++; if (!test) throw new Exception("FAILED: " + name); }
+
+ static List<WeaponDef> Weapons() {
+  string[] names = {
+   "Dash","Grenade","Bow","Engine","Blink Gun","Gust","Growth Ray","Rock","Missile","Spike",
+   "Time Stop","Smoke","Platform","Revival","Roll","Shrink Ray","Black Hole","Invisibility",
+   "Meteor","Throw","Push","Tesla Coil","Mine","Teleport","Drill","Grappling Hook","Beam","Duplicator","Magnet Gun"
+  };
+  string[] attack = { "Rock", "Bow", "Grenade", "Missile", "Roll", "Drill", "Beam", "Black Hole", "Meteor", "Mine", "Throw" };
+  return names.Select(n => new WeaponDef(n, n, attack.Contains(n))).ToList();
+ }
+
+ static string Keys(List<Card> a) { return String.Join(",", a.Select(c => c.Key).ToArray()); }
+
+ static void ValidateOffer(Engine e, Build b, List<Card> offers, bool initial) {
+  Check(offers.Count <= DraftConfig.Settings.OfferCount, "offer max count");
+  Check(offers.Select(x => x.Key).Distinct().Count() == offers.Count, "no duplicate cards in offer");
+  if (initial) {
+   Check(offers.Count == DraftConfig.Settings.OfferCount, "initial offer exact 3");
+   Check(offers.All(c => c.Kind == Kind.Weapon), "initial weapons only");
+   Check(offers.Any(c => e.Weapons.Any(w => w.Id == c.Id && w.Offensive)), "offensive starter present");
+  } else {
+   var groupsInOffer = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+   foreach (var c in offers) {
+    if (c.Kind == Kind.Perk) {
+     var p = Catalog.Perk(c.Id);
+     Check(p != null && b.Eligible(p), "eligible perk " + c.Id);
+     if (!String.IsNullOrEmpty(p.ExclusiveGroup)) {
+      Check(groupsInOffer.Add(p.ExclusiveGroup), "no mutually exclusive pair in same offer: " + p.ExclusiveGroup);
+     }
+    } else {
+     Check(b.MaxWeaponSlots > 0, "no weapon offered when 0 slots");
+     Check(!b.Equipped(c.Id), "no already-owned weapon offered");
+    }
+   }
+  }
+ }
+
+ public static int Main() {
+  try {
+   DraftConfig.ResetAllToDefaults();
+   var weapons = Weapons();
+   Check(weapons.Count == 29, "roster count 29");
+   Check(Catalog.Perks.Count >= 220, "catalog count " + Catalog.Perks.Count);
+   Check(Catalog.Perks.Select(p => p.Id).Distinct(StringComparer.OrdinalIgnoreCase).Count() == Catalog.Perks.Count, "all perk IDs unique");
+   Check(Catalog.Perk("tesla_invisible") == null, "invisible tesla removed");
+   Check(Catalog.Perk("tp_duplicate") == null, "teleport duplicate removed");
+
+   foreach (var w in weapons) {
+    Check(Catalog.Perks.Count(p => p.Weapon == w.Id) >= 4, "at least 4 perks for " + w.Id);
+   }
+   foreach (var p in Catalog.Perks) {
+    Check(p.Weapon == null || weapons.Any(w => w.Id == p.Weapon), "valid weapon for " + p.Id);
+    if (p.Rarity == Rarity.Common) Check(p.EffectiveMaxTier() == int.MaxValue, "common infinite " + p.Id);
+    else if (p.Rarity == Rarity.Rare) Check(p.EffectiveMaxTier() == 3, "rare 3 tiers " + p.Id);
+    else Check(p.EffectiveMaxTier() == 1, "unique 1 tier " + p.Id);
+   }
+
+   // Test reroll economy (start 1, +1 every 2 losses, max 5) & 2v2 team support
+   var teamEng = new Engine(weapons, Catalog.Perks, 42, 10);
+   var p1 = teamEng.Add(1, 0); var p2 = teamEng.Add(2, 0);
+   var p3 = teamEng.Add(3, 1); var p4 = teamEng.Add(4, 1);
+   Check(p1.Credits == 1 && p2.Credits == 1 && p3.Credits == 1 && p4.Credits == 1, "start with 1 reroll");
+   teamEng.EndRound(0); // Team 1 loses (1 loss)
+   Check(p3.Losses == 1 && p4.Losses == 1 && p3.Credits == 1 && p4.Credits == 1, "1 loss -> no reroll yet");
+   teamEng.EndRound(0); // Team 1 loses (2 losses -> +1 reroll!)
+   Check(p3.Losses == 2 && p4.Losses == 2 && p3.Credits == 2 && p4.Credits == 2, "2 losses -> +1 reroll for both teammates");
+   Check(p1.Credits == 1 && p2.Credits == 1, "winners gain no rerolls");
+   for (int k = 0; k < 20; k++) teamEng.EndRound(0);
+   Check(p3.Credits == 5 && p4.Credits == 5, "rerolls capped at 5");
+
+   // Test infinite Common tiers, additive same-perk & multiplicative cross-perk math
+   teamEng.Choose(p1, new Card(Kind.Weapon, "Bow"));
+   for (int lvl = 1; lvl <= 7; lvl++) {
+    Check(teamEng.Choose(p1, new Card(Kind.Perk, "bow_cd")), "infinite common pick " + lvl);
+    Check(p1.Level("bow_cd") == lvl, "common level " + lvl);
+   }
+   Check(Math.Abs(PerkMath.ReductionMul(Catalog.Perk("bow_cd").ValueAtLevel(5), 0.0) - 0.0) < 1e-9, "5x -20% = 0");
+   double cross = PerkMath.Combine(PerkMath.ReductionMul(-40, 0.0), PerkMath.ReductionMul(-80, 0.0));
+   Check(Math.Abs(cross - 0.12) < 1e-9, "multiplicative cross-perk stacking (-40% * -80% = 0.12)");
+
+   // Test mutual exclusivity permanently locks out partner
+   Check(teamEng.Choose(p1, new Card(Kind.Perk, "gen_size_up")), "pick Giant Start");
+   Check(!p1.Eligible(Catalog.Perk("gen_size_down")), "Tiny Start excluded permanently");
+   Check(teamEng.Choose(p1, new Card(Kind.Perk, "bow_stuck_lethal")), "pick Lethal Thorns");
+   Check(!p1.Eligible(Catalog.Perk("bow_ricochet")), "Ricochet Arrows excluded permanently");
+
+   // Test Focused Loadout (-1 weapon slot right to left, allowing 0 weapons at Tier 3!)
+   teamEng.Choose(p1, new Card(Kind.Weapon, "Dash"));
+   teamEng.Choose(p1, new Card(Kind.Weapon, "Beam"));
+   Check(p1.Weapons.Count == 3 && p1.Weapons[2] == "Beam", "3 weapons equipped");
+   Check(teamEng.Choose(p1, new Card(Kind.Perk, "gen_less_slot")), "Focused Loadout T1");
+   Check(p1.MaxWeaponSlots == 2 && p1.Weapons.Count == 2 && !p1.Equipped("Beam"), "rightmost Beam removed at T1");
+   Check(teamEng.Choose(p1, new Card(Kind.Perk, "gen_less_slot")), "Focused Loadout T2");
+   Check(p1.MaxWeaponSlots == 1 && p1.Weapons.Count == 1 && p1.Equipped("Bow"), "only Bow remains at T2");
+   Check(teamEng.Choose(p1, new Card(Kind.Perk, "gen_less_slot")), "Focused Loadout T3");
+   Check(p1.MaxWeaponSlots == 0 && p1.Weapons.Count == 0, "0 weapons allowed at T3");
+   Check(!teamEng.Choose(p1, new Card(Kind.Weapon, "Rock")), "cannot equip weapon at 0 slots");
+
+   // Test INI Config export/import (categorized, units, multi-param Uniques) + legacy CSV fallback & ConfigSync
+   string ini = DraftConfig.ExportIni();
+   Check(ini.Contains("[Settings]") && ini.Contains("[General]") && ini.Contains("[Dash]") && ini.Contains("[Magnet Gun]"), "INI sections present");
+   Check(ini.Contains("gen_move_speed = Enabled:true | Rarity:Common | MaxTier:Infinite | PerTier:+15%"), "INI common format");
+   Check(ini.Contains("dash_explosive_trail = Enabled:true | Rarity:Rare | MaxTier:3 | T1:1.5s, T2:1s, T3:0.65s"), "INI rare format");
+   Check(ini.Contains("grenade_cluster = Enabled:true | Rarity:Unique | MaxTier:1 | Count:3, MaxRecursion:8"), "INI 2-param unique format");
+   Check(ini.Contains("push_invinc = Enabled:true | Rarity:Unique | MaxTier:1 | MaxDuration:5s, CooldownPenalty:+100%"), "INI push_invinc format");
+   Check(ini.Contains("dash_phase = Enabled:true | Rarity:Unique | MaxTier:1\r\n") || ini.Contains("dash_phase = Enabled:true | Rarity:Unique | MaxTier:1\n"), "INI toggle-only unique format");
+
+   string customIni = ini
+    .Replace("Weight3W_Common = 77%", "Weight3W_Common = 50%")
+    .Replace("PickRevealSeconds = 1.15s", "PickRevealSeconds = 0.75s")
+    .Replace("gen_move_speed = Enabled:true | Rarity:Common | MaxTier:Infinite | PerTier:+15%", "gen_move_speed = Enabled:false | Rarity:Common | MaxTier:Infinite | PerTier:+25%")
+    .Replace("dash_explosive_trail = Enabled:true | Rarity:Rare | MaxTier:3 | T1:1.5s, T2:1s, T3:0.65s", "dash_explosive_trail = Enabled:true | Rarity:Rare | MaxTier:3 | T1:1.2s, T2:0.8s, T3:0.4s")
+    .Replace("grenade_cluster = Enabled:true | Rarity:Unique | MaxTier:1 | Count:3, MaxRecursion:8", "grenade_cluster = Enabled:true | Rarity:Unique | MaxTier:1 | Count:5, MaxRecursion:4")
+    .Replace("push_invinc = Enabled:true | Rarity:Unique | MaxTier:1 | MaxDuration:5s, CooldownPenalty:+100%", "push_invinc = Enabled:true | Rarity:Unique | MaxTier:1 | MaxDuration:7s, CooldownPenalty:+150%");
+   int iniApplied = DraftConfig.LoadConfigText(customIni);
+   Check(iniApplied >= Catalog.Perks.Count + 13, "INI loaded all perks & settings: " + iniApplied);
+   Check(!Catalog.Perk("gen_move_speed").Enabled && Math.Abs(Catalog.Perk("gen_move_speed").Val(0) - 25.0) < 1e-6, "INI common override applied");
+   Check(Math.Abs(Catalog.Perk("dash_explosive_trail").Val(0) - 1.2) < 1e-6 && Math.Abs(Catalog.Perk("dash_explosive_trail").Val(2) - 0.4) < 1e-6, "INI rare tier override applied");
+   Check(Math.Abs(Catalog.Perk("grenade_cluster").Val(0) - 5.0) < 1e-6 && Math.Abs(Catalog.Perk("grenade_cluster").Val(1) - 4.0) < 1e-6, "INI 2-param unique override applied");
+   Check(Math.Abs(Catalog.Perk("push_invinc").Val(0) - 7.0) < 1e-6 && Math.Abs(Catalog.Perk("push_invinc").Val(1) - 150.0) < 1e-6, "INI push_invinc override applied");
+   Check(Math.Abs(DraftConfig.Settings.Weight3W_Common - 50.0) < 1e-6 && Math.Abs(DraftConfig.Settings.PickRevealSeconds - 0.75f) < 1e-4, "INI settings override applied");
+
+   byte[] syncBytes = DraftConfig.EncodeConfigSync();
+   DraftConfig.ResetAllToDefaults();
+   Check(Catalog.Perk("gen_move_speed").Enabled, "reset restores defaults");
+   DraftConfig.DecodeConfigSync(syncBytes);
+   Check(!Catalog.Perk("gen_move_speed").Enabled && Math.Abs(Catalog.Perk("gen_move_speed").Val(0) - 25.0) < 1e-6, "ConfigSync round-trip");
+   Check(Math.Abs(Catalog.Perk("grenade_cluster").Val(0) - 5.0) < 1e-6 && Math.Abs(Catalog.Perk("push_invinc").Val(1) - 150.0) < 1e-6, "ConfigSync multi-param round-trip");
+
+   // Verify legacy CSV auto-detect fallback still works seamlessly
+   DraftConfig.ResetAllToDefaults();
+   string csv = DraftConfig.ExportCsv();
+   Check(csv.Contains("PERK,gen_move_speed") && csv.Contains("CONFIG,Weight3W_Common,77"), "CSV legacy export valid");
+   string customCsv = csv.Replace("PERK,gen_move_speed,General,Common,true,0,15,0,0", "PERK,gen_move_speed,General,Common,false,0,25,0,0")
+    .Replace("CONFIG,Weight3W_Common,77", "CONFIG,Weight3W_Common,50");
+   DraftConfig.LoadConfigText(customCsv);
+   Check(!Catalog.Perk("gen_move_speed").Enabled && Math.Abs(Catalog.Perk("gen_move_speed").Val(0) - 25.0) < 1e-6, "Legacy CSV auto-detect override applied");
+   Check(Math.Abs(DraftConfig.Settings.Weight3W_Common - 50.0) < 1e-6, "Legacy CSV weight override applied");
+   DraftConfig.ResetAllToDefaults();
+
+   // Test per-round Save & Quick-Load round-trip + PerkOrder recency tracking (newest on top)
+   var saveEng = new Engine(weapons, Catalog.Perks, 777, 12);
+   var sa = saveEng.Add(1, 0); var sb = saveEng.Add(2, 1);
+   saveEng.Choose(sa, new Card(Kind.Weapon, "Rock"));
+   saveEng.Choose(sa, new Card(Kind.Perk, "gen_move_speed"));
+   saveEng.Choose(sa, new Card(Kind.Perk, "rock_wrap"));
+   saveEng.Choose(sa, new Card(Kind.Perk, "gen_move_speed")); // re-picked -> moves back to top!
+   var recency = sa.OrderedPerkIds();
+   Check(recency.Count == 2 && recency[0] == "gen_move_speed" && recency[1] == "rock_wrap", "most recent perk on top");
+   saveEng.Choose(sb, new Card(Kind.Weapon, "Beam"));
+   saveEng.EndRound(0); saveEng.EndRound(0);
+   string saveTxt = MatchSaveManager.Serialize(saveEng);
+   var loaded = MatchSaveManager.Deserialize(saveTxt);
+   Check(loaded != null && loaded.Round == 2 && loaded.Goal == 12 && loaded.Scores[0] == 2, "save deserialized");
+   var loadTarget = new Engine(weapons, Catalog.Perks, 1, 10);
+   loadTarget.Add(1, 0); loadTarget.Add(2, 1);
+   Check(loadTarget.ApplySaveData(loaded), "ApplySaveData succeeded");
+   var loadedRecency = loadTarget.Builds[1].OrderedPerkIds();
+   Check(loadTarget.Rounds == 2 && loadTarget.Builds[1].Equipped("Rock") && loadTarget.Builds[1].Level("rock_wrap") == 1 && loadTarget.Builds[2].Credits == 2, "loaded state matches");
+   Check(loadedRecency.Count == 2 && loadedRecency[0] == "gen_move_speed" && loadedRecency[1] == "rock_wrap", "save/load preserves recency order");
+
+   // Fuzz 600 randomized matches validating offers, exclusivity, rarity distribution, weapon-unique visibility, and slots
+   var r = new Random(123456);
+   int drafts = 0, offersTotal = 0, commonHits = 0, rareHits = 0, uniqueHits = 0, uniqueWeaponHits = 0, weaponHits = 0;
+   for (int seed = 1; seed <= 600; seed++) {
+    var e = new Engine(weapons, Catalog.Perks, seed, 10);
+    var e2 = new Engine(weapons, Catalog.Perks, seed, 10);
+    var b1 = e.Add(1, 0); var b2 = e2.Add(1, 0);
+    var init = e.Offer(b1, true);
+    Check(Keys(init) == Keys(e2.Offer(b2, true)), "seed reproducibility");
+    ValidateOffer(e, b1, init, true);
+    e.Choose(b1, init[r.Next(init.Count)]);
+    for (int round = 0; round < 16; round++) {
+     var cards = e.Offer(b1, false);
+     ValidateOffer(e, b1, cards, false);
+     drafts++;
+     foreach (var c in cards) {
+      offersTotal++;
+      if (c.Kind == Kind.Weapon) weaponHits++;
+      else {
+       var pd = Catalog.Perk(c.Id);
+       if (pd.Rarity == Rarity.Common) commonHits++;
+       else if (pd.Rarity == Rarity.Rare) rareHits++;
+       else {
+        uniqueHits++;
+        if (pd.Weapon != null) uniqueWeaponHits++;
+       }
+      }
+     }
+     if (cards.Count > 0) Check(e.Choose(b1, cards[r.Next(cards.Count)], 0), "choose valid");
+    }
+   }
+   Check(commonHits > offersTotal * 0.55 && rareHits > 0 && uniqueHits > 0 && weaponHits > 0, "rarity distribution sanity");
+   Check(uniqueWeaponHits > uniqueHits * 0.60, "unique weapon perks appear at strong share of unique rolls (" + uniqueWeaponHits + "/" + uniqueHits + ")");
+
+   // Online protocol v2 framing, hover packet, and snapshot with >255 Common level
+   var orderedWeapons = weapons.OrderBy(w => w.Id, StringComparer.Ordinal).ToList();
+   for (int len = 0; len <= 120; len++) {
+    byte[] payload = new byte[len];
+    byte[] framed = DraftProtocol.Frame(DraftMsgType.DraftState, payload);
+    Check(!DraftProtocol.IsVanillaSize(framed.Length), "avoids vanilla size " + framed.Length);
+    DraftMsgType t; byte[] outP;
+    Check(DraftProtocol.TryUnframe(framed, framed.Length, out t, out outP) && outP.Length == len, "unframe " + len);
+   }
+   var hovIn = new HoverPacket { MatchId = 42, StateSeq = 9, HoveredIndex = 2 };
+   var hovOut = DraftProtocol.DecodeHover(DraftProtocol.EncodeHover(hovIn));
+   Check(hovOut.MatchId == 42 && hovOut.StateSeq == 9 && hovOut.HoveredIndex == 2, "hover packet round-trip");
+
+   var highEng = new Engine(weapons, Catalog.Perks, 99, 15);
+   var hb = highEng.Add(1, 0);
+   hb.Weapons.Add("Bow");
+   hb.Levels["bow_cd"] = 2; hb.RecordPerkPicked("bow_cd");
+   hb.Levels["bow_speed"] = 300; hb.RecordPerkPicked("bow_speed"); // > byte.MaxValue & most recent!
+   hb.Losses = 7; hb.Credits = 4;
+   var snapIn = DraftSnapshot.Capture(highEng, 999, 5, DraftPhase.Reveal, 1, new[] { 2 }, new[] { new Card(Kind.Perk, "bow_speed") }, "msg", 0x02, 0, 0, false);
+   var snapOut = DraftProtocol.DecodeSnapshot(DraftProtocol.EncodeSnapshot(snapIn, orderedWeapons), orderedWeapons);
+   Check(snapOut.Phase == DraftPhase.Reveal && snapOut.PickedIndex == 0 && snapOut.HoveredIndex == 0, "reveal & hover snapshot fields");
+   Check(snapOut.Builds[0].Levels["bow_speed"] == 300 && snapOut.Builds[0].Losses == 7, "ushort level & losses preserved");
+   Check(snapOut.Builds[0].PerkOrder.Count == 2 && snapOut.Builds[0].PerkOrder[0] == "bow_speed" && snapOut.Builds[0].PerkOrder[1] == "bow_cd", "network snapshot preserves perk recency order");
+
+   Console.WriteLine("PASS: " + checks + " assertions, " + Catalog.Perks.Count + " perks verified, " + drafts + " drafts tested (C=" + commonHits + ", R=" + rareHits + ", U=" + uniqueHits + ", W=" + weaponHits + ")");
+   return 0;
+  } catch (Exception e) {
+   Console.Error.WriteLine("FAIL after " + checks + " assertions: " + e);
+   return 1;
+  }
+ }
+}

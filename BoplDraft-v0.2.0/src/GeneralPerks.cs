@@ -1,0 +1,452 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Reflection;
+using BoplFixedMath;
+using HarmonyLib;
+using UnityEngine;
+using UObj = UnityEngine.Object;
+
+namespace BoplDraft {
+ internal static class GeneralPerks {
+  static readonly FieldInfo PhyJumpField = AccessTools.Field(typeof(PlayerPhysics), "jumpStrength");
+  static readonly FieldInfo PhyMaxSpeedField = AccessTools.Field(typeof(PlayerPhysics), "maxSpeed");
+  static readonly FieldInfo PhyAccelField = AccessTools.Field(typeof(PlayerPhysics), "accel");
+  static readonly FieldInfo PhyAirAccelField = AccessTools.Field(typeof(PlayerPhysics), "airAccel");
+  static readonly FieldInfo PhyGravField = AccessTools.Field(typeof(PlayerPhysics), "gravity_accel");
+  static readonly FieldInfo PhyGravModField = AccessTools.Field(typeof(PlayerPhysics), "gravity_modifier");
+  static readonly FieldInfo PhyBodyField = AccessTools.Field(typeof(PlayerPhysics), "body");
+  static readonly FieldInfo PhyPlayerIdField = AccessTools.Field(typeof(PlayerPhysics), "playerIdHolder");
+  static readonly FieldInfo ColBodyField = AccessTools.Field(typeof(PlayerCollision), "body");
+  static readonly FieldInfo ColPhysicsField = AccessTools.Field(typeof(PlayerCollision), "physics");
+  static readonly FieldInfo ColSquishOffsetField = AccessTools.Field(typeof(PlayerCollision), "platformSquishPointOffset");
+  static readonly FieldInfo ColIsSquishableField = AccessTools.Field(typeof(PlayerCollision), "isSquishable");
+  static readonly Dictionary<int, Fix> BaseMaxSpeed = new Dictionary<int, Fix>();
+  static readonly Dictionary<int, Fix> BaseJumpStr = new Dictionary<int, Fix>();
+  static readonly Dictionary<int, Fix> BaseGravAccel = new Dictionary<int, Fix>();
+
+  public static void InstallPatches(Harmony h) {
+   h.Patch(AccessTools.Method(typeof(SlimeController), "Spawn"), null, new HarmonyMethod(typeof(GeneralPerks), "SlimeSpawnPostfix"));
+   h.Patch(AccessTools.Method(typeof(SlimeController), "UpdateSim"), new HarmonyMethod(typeof(GeneralPerks), "SlimeUpdatePrefix"), new HarmonyMethod(typeof(GeneralPerks), "SlimeUpdatePostfix"));
+   h.Patch(AccessTools.Method(typeof(PlayerPhysics), "AttachToGround"), null, new HarmonyMethod(typeof(GeneralPerks), "AttachToGroundPostfix"));
+   h.Patch(AccessTools.Method(typeof(PlayerPhysics), "AddGravityFactor"), new HarmonyMethod(typeof(GeneralPerks), "AddGravityPrefix"), null);
+   h.Patch(AccessTools.Method(typeof(PlayerPhysics), "Jump"), new HarmonyMethod(typeof(GeneralPerks), "JumpPrefix"), null);
+   h.Patch(AccessTools.Method(typeof(PlayerPhysics), "Move"), new HarmonyMethod(typeof(GeneralPerks), "MovePrefix"), null);
+   h.Patch(AccessTools.Method(typeof(PlayerPhysics), "AirealMovement"), new HarmonyMethod(typeof(GeneralPerks), "AirMovePrefix"), null);
+   h.Patch(AccessTools.Method(typeof(Ability), "GetCooldown"), null, new HarmonyMethod(typeof(GeneralPerks), "CooldownPostfix"));
+   h.Patch(AccessTools.Method(typeof(InstantAbility), "GetCooldown"), null, new HarmonyMethod(typeof(GeneralPerks), "CooldownPostfix"));
+   h.Patch(AccessTools.Method(typeof(AbilityReadyIndicator), "SetCooldownProgress"), new HarmonyMethod(typeof(GeneralPerks), "CooldownProgressPrefix"), null);
+   h.Patch(AccessTools.Method(typeof(Player), "Kill"), null, new HarmonyMethod(typeof(GeneralPerks), "PlayerKillPostfix"));
+   h.Patch(AccessTools.Method(typeof(PlayerCollision), "KillPlayerOnCollision"), new HarmonyMethod(typeof(GeneralPerks), "CollisionInvulnSquishPrefix"), null);
+  }
+
+  public static void ResetPhysicsCache() {
+   BaseMaxSpeed.Clear();
+   BaseJumpStr.Clear();
+   BaseGravAccel.Clear();
+  }
+
+  static void EnsureBaseStats(PlayerPhysics phy) {
+   int id = phy.GetInstanceID();
+   if (!BaseMaxSpeed.ContainsKey(id)) {
+    BaseMaxSpeed[id] = (Fix)PhyMaxSpeedField.GetValue(phy);
+    BaseJumpStr[id] = (Fix)PhyJumpField.GetValue(phy);
+    BaseGravAccel[id] = (Fix)PhyGravField.GetValue(phy);
+   }
+  }
+
+  static Fix PhyJumpStr(PlayerPhysics phy) { return (Fix)PhyJumpField.GetValue(phy); }
+  static int PhyPlayerId(PlayerPhysics phy) {
+   if (PhyPlayerIdField == null || phy == null) return 0;
+   var holder = PhyPlayerIdField.GetValue(phy) as IPlayerIdHolder;
+   return holder != null ? holder.GetPlayerId() : 0;
+  }
+
+  // Dynamic movement speed: General Move Speed * Invisibility Phantom Sprint * Platform Home Turf * Push Sticky Slow
+  static Fix ComputeDynamicSpeedMultiplier(PlayerPhysics phy, int playerId) {
+   double mult = PerkRuntime.IncreaseMul(playerId, "gen_move_speed");
+   if (PerkRuntime.IsPlayerInvisible(playerId)) {
+    mult *= PerkRuntime.IncreaseMul(playerId, "invis_speed");
+   }
+   var ground = phy.getAttachedGround();
+   if (ground != null && !ground.IsDestroyed) {
+    int rrId = ground.GetInstanceID();
+    int platOwner;
+    if (PerkRuntime.PlatformOwnerByRR.TryGetValue(rrId, out platOwner) && platOwner == playerId) {
+     mult *= PerkRuntime.IncreaseMul(playerId, "plat_home_buff");
+    }
+    // Check Push Sticky Slow from other players
+    foreach (var kv in PerkRuntime.PushSlowedPlatformsByPlayer) {
+     if (kv.Key == playerId) continue;
+     if (kv.Value.Contains(rrId)) {
+      mult *= PerkRuntime.ReductionMul(kv.Key, "push_slow", 0.1);
+     }
+    }
+   }
+   return PerkRuntime.FixFromDouble(mult);
+  }
+
+  // Dynamic jump multiplier: General Jump Height * Platform Home Turf
+  static Fix ComputeDynamicJumpMultiplier(PlayerPhysics phy, int playerId) {
+   double mult = PerkRuntime.IncreaseMul(playerId, "gen_jump_height");
+   var ground = phy.getAttachedGround();
+   if (ground != null && !ground.IsDestroyed) {
+    int platOwner;
+    if (PerkRuntime.PlatformOwnerByRR.TryGetValue(ground.GetInstanceID(), out platOwner) && platOwner == playerId) {
+     mult *= PerkRuntime.IncreaseMul(playerId, "plat_home_buff");
+    }
+   }
+   return PerkRuntime.FixFromDouble(mult);
+  }
+
+  public static void MovePrefix(PlayerPhysics __instance) {
+   if (!Plugin.Active || __instance == null) return;
+   int pid = PhyPlayerId(__instance);
+   if (pid <= 0) return;
+   EnsureBaseStats(__instance);
+   Fix baseSpd = BaseMaxSpeed[__instance.GetInstanceID()];
+   PhyMaxSpeedField.SetValue(__instance, baseSpd * ComputeDynamicSpeedMultiplier(__instance, pid));
+  }
+
+  public static void AirMovePrefix(PlayerPhysics __instance) {
+   if (!Plugin.Active || __instance == null) return;
+   int pid = PhyPlayerId(__instance);
+   if (pid <= 0) return;
+   EnsureBaseStats(__instance);
+   Fix baseSpd = BaseMaxSpeed[__instance.GetInstanceID()];
+   PhyMaxSpeedField.SetValue(__instance, baseSpd * ComputeDynamicSpeedMultiplier(__instance, pid));
+  }
+
+  public static void JumpPrefix(PlayerPhysics __instance) {
+   if (!Plugin.Active || __instance == null) return;
+   int pid = PhyPlayerId(__instance);
+   if (pid <= 0) return;
+   EnsureBaseStats(__instance);
+   Fix baseJ = BaseJumpStr[__instance.GetInstanceID()];
+   PhyJumpField.SetValue(__instance, baseJ * ComputeDynamicJumpMultiplier(__instance, pid));
+  }
+
+  public static void AddGravityPrefix(PlayerPhysics __instance) {
+   if (!Plugin.Active || __instance == null) return;
+   int pid = PhyPlayerId(__instance);
+   if (pid <= 0) return;
+   EnsureBaseStats(__instance);
+   // Time Stop Gravity Freeze Unique: zero gravity while time is stopped for caster!
+   if (GameTime.IsTimeStopped() && PerkRuntime.ActiveTimeStopCasters.Contains(pid) && PerkRuntime.Has(pid, "time_gravity_freeze")) {
+    PhyGravField.SetValue(__instance, Fix.Zero);
+    return;
+   }
+   double gravMult = PerkRuntime.ReductionMul(pid, "gen_low_gravity", 0.05);
+   Fix dashGrav;
+   var body = PhyBodyField != null ? PhyBodyField.GetValue(__instance) as PlayerBody : null;
+   var sc = body != null ? body.GetComponent<SlimeController>() : null;
+   if (sc != null && PerkRuntime.DashGravityMult.TryGetValue(sc.GetInstanceID(), out dashGrav)) {
+    gravMult *= (double)dashGrav;
+   }
+   Fix baseG = BaseGravAccel[__instance.GetInstanceID()];
+   PhyGravField.SetValue(__instance, baseG * PerkRuntime.FixFromDouble(gravMult));
+  }
+
+  public static void AttachToGroundPostfix(PlayerPhysics __instance, StickyRoundedRectangle __0) {
+   if (!Plugin.Active || __instance == null) return;
+   var body = PhyBodyField != null ? PhyBodyField.GetValue(__instance) as PlayerBody : null;
+   var sc = body != null ? body.GetComponent<SlimeController>() : null;
+   if (sc == null) return;
+   int sid = sc.GetInstanceID();
+   // Reset Double Jump and Dash Feather Gravity on landing
+   PerkRuntime.DoubleJumpsLeft[sid] = PerkRuntime.Has(sc.playerNumber, "gen_double_jump") ? 1 : 0;
+   PerkRuntime.DashGravityMult.Remove(sid);
+   // Roll Momentum Transfer Unique: landing on a different platform while roll hop window active -> resume rolling!
+   WeaponPerks_Mobility.TryTriggerRollHopOnLand(sc, __0);
+  }
+
+  public static void SlimeSpawnPostfix(SlimeController __instance) {
+   if (!Plugin.Active || Plugin.Match == null || __instance == null) return;
+   try {
+    PerkRuntime.EnsureTicker();
+    int pid = __instance.playerNumber;
+    Build b = PerkRuntime.EffectiveBuild(pid);
+    if (b == null) return;
+    int sid = __instance.GetInstanceID();
+    PerkRuntime.DoubleJumpsLeft[sid] = PerkRuntime.Has(pid, "gen_double_jump") ? 1 : 0;
+
+    var phy = __instance.GetComponent<PlayerPhysics>();
+    if (phy != null && PerkRuntime.AppliedSlimePhysics.Add(phy.GetInstanceID())) {
+     EnsureBaseStats(phy);
+     Fix spdMul = PerkRuntime.IncreaseFix(pid, "gen_move_speed");
+     PhyAccelField.SetValue(phy, (Fix)PhyAccelField.GetValue(phy) * spdMul);
+     PhyAirAccelField.SetValue(phy, (Fix)PhyAirAccelField.GetValue(phy) * spdMul);
+    }
+
+    // Bind abilities to player & weapon names (works for main player AND clones!)
+    BindSlimeAbilities(__instance, pid, b);
+
+    // Apply Starting Size (+1/+2/+3 or -1/-2/-3 stages, keeping vanilla [0.3, 3.0] clamp!)
+    // Apply once per round per player on first spawn
+    if (!PerkRuntime.SpawnedStartingClones.Contains(pid)) {
+     PerkRuntime.SpawnedStartingClones.Add(pid);
+     var player = PlayerHandler.Get().GetPlayer(pid);
+     if (player != null) {
+      int upStages = (int)Math.Round(PerkRuntime.Val(pid, "gen_size_up"));
+      int dnStages = (int)Math.Round(PerkRuntime.Val(pid, "gen_size_down"));
+      int netStages = upStages + dnStages;
+      if (netStages != 0) {
+       player.Scale = player.Scale + PerkRuntime.GrowthStageDelta(netStages);
+      }
+     }
+     // Apply First-Use Cooldown reduction (-87% General * Revival first-use -60/-80/-100%)
+     ApplyFirstUseCooldowns(__instance, pid);
+     // Spawn Starting Clone(s) with random weapons (T1: 1, T2: 2, T3: 3)
+     int cloneWeps = (int)Math.Round(PerkRuntime.Val(pid, "gen_start_clone"));
+     if (cloneWeps > 0 && !__instance.isAbilitylessClone && !PerkRuntime.ActiveDecoySlimes.Contains(sid)) {
+      SpawnStartingClone(__instance, pid, cloneWeps);
+     }
+    } else if (PerkRuntime.ActiveImpersonations.ContainsKey(pid)) {
+     // Clones spawned during an active impersonation inherit the impersonated appearance!
+     WeaponPerks_RaysAndBeams.ApplyImpersonationVisualToClone(__instance, pid);
+    }
+   } catch (Exception e) { Plugin.Error(e); }
+  }
+
+  public static void BindSlimeAbilities(SlimeController sc, int pid, Build b) {
+   if (sc == null || sc.abilities == null) return;
+   for (int i = 0; i < sc.abilities.Count; i++) {
+    var ab = sc.abilities[i];
+    if (ab == null || ab.IsDestroyed) continue;
+    string wep = ResolveWeaponName(sc, i, b);
+    if (!String.IsNullOrEmpty(wep)) {
+     PerkRuntime.RegisterAbilityBinding(ab.gameObject, pid, wep);
+     ApplyStaticAbilityPerks(ab.gameObject, pid, wep);
+    }
+   }
+  }
+
+  static string ResolveWeaponName(SlimeController sc, int slot, Build b) {
+   if (sc.AbilityReadyIndicators != null && slot < sc.AbilityReadyIndicators.Length && sc.AbilityReadyIndicators[slot] != null) {
+    Sprite sp = sc.AbilityReadyIndicators[slot].GetPrimarySprite();
+    if (sp != null) {
+     foreach (var kv in Plugin.Native) {
+      if (kv.Value.sprite == sp) return kv.Key;
+     }
+    }
+   }
+   if (b != null && slot < b.Weapons.Count) return b.Weapons[slot];
+   return null;
+  }
+
+  public static void ApplyStaticAbilityPerks(GameObject go, int pid, string wep) {
+   if (go == null) return;
+   WeaponPerks_Mobility.ApplyStatic(go, pid, wep);
+   WeaponPerks_Projectiles.ApplyStatic(go, pid, wep);
+   WeaponPerks_RaysAndBeams.ApplyStatic(go, pid, wep);
+   WeaponPerks_ArenaAndSpells.ApplyStatic(go, pid, wep);
+  }
+
+  static void ApplyFirstUseCooldowns(SlimeController sc, int pid) {
+   var timers = PerkRuntime.SlimeTimersField != null ? PerkRuntime.SlimeTimersField.GetValue(sc) as Fix[] : null;
+   if (timers == null || sc.abilities == null) return;
+   for (int i = 0; i < sc.abilities.Count && i < timers.Length; i++) {
+    var ab = sc.abilities[i];
+    if (ab == null || ab.IsDestroyed) continue;
+    string wep;
+    if (!PerkRuntime.AbilityWeaponById.TryGetValue(ab.GetInstanceID(), out wep)) continue;
+    double firstMult = PerkRuntime.ComputeFirstUseMultiplier(pid, wep);
+    if (firstMult < 0.9999) {
+     Fix cd = ab.GetCooldown();
+     if (cd > Fix.Zero) {
+      // Set timer so remaining time before ready is cd * firstMult
+      Fix targetRemaining = cd * PerkRuntime.FixFromDouble(firstMult);
+      Fix targetTimer = cd - targetRemaining;
+      if (firstMult <= 0.0001) targetTimer = cd + (Fix)1L;
+      timers[i] = targetTimer;
+     }
+    }
+   }
+  }
+
+  static void SpawnStartingClone(SlimeController mainSlime, int pid, int weaponCount) {
+   try {
+    var player = PlayerHandler.Get().GetPlayer(pid);
+    var col = mainSlime.GetPlayerCollision();
+    if (player == null || col == null || col.reviveEffectPrefab == null || col.reviveEffectPrefab.emptyPlayerPrefab == null) return;
+    if (player.playersAndClonesStillAlive >= Constants.MaxClones + 1) return;
+
+    Vec2 spawnPos = mainSlime.GetPos() + new Vec2((Fix)1.8, (Fix)1.2);
+    player.playersAndClonesStillAlive++;
+    SlimeController clone = FixTransform.InstantiateFixed(col.reviveEffectPrefab.emptyPlayerPrefab, spawnPos);
+    if (clone == null) { player.playersAndClonesStillAlive = Math.Max(1, player.playersAndClonesStillAlive - 1); return; }
+    if (mainSlime.transform.parent != null) clone.transform.SetParent(mainSlime.transform.parent);
+    clone.playerNumber = pid;
+    clone.isAbilitylessClone = false;
+    var sr = clone.GetPlayerSprite();
+    if (sr != null) {
+     sr.sprite = null;
+     sr.material = player.Color;
+    }
+
+    var pool = new List<string>(Plugin.Names);
+    var abilities = new List<AbilityMonoBehaviour>();
+    var indicators = new AbilityReadyIndicator[3];
+    int teamIdx = player.Team;
+    if (teamIdx < 0 || teamIdx >= col.reviveEffectPrefab.teamColors.teamColors.Length) teamIdx = 0;
+    Color fillCol = col.reviveEffectPrefab.teamColors.teamColors[teamIdx].fill;
+
+    int targetCount = Math.Min(3, Math.Max(1, weaponCount));
+    int added = 0;
+    while (added < targetCount && pool.Count > 0) {
+     int idx = Updater.RandomInt(0, pool.Count);
+     string wepName = pool[idx];
+     pool.RemoveAt(idx);
+     NamedSprite ns;
+     if (!Plugin.Native.TryGetValue(wepName, out ns) || ns.associatedGameObject == null) continue;
+     var inst = FixTransform.InstantiateFixed(ns.associatedGameObject, Vec2.zero);
+     inst.SetActive(false);
+     var amb = inst.GetComponent<AbilityMonoBehaviour>();
+     if (amb == null) { Updater.DestroyFix(inst); continue; }
+     abilities.Add(amb);
+     if (added < col.reviveEffectPrefab.AbilityReadyIndicators.Length && col.reviveEffectPrefab.AbilityReadyIndicators[added] != null) {
+      var ind = UObj.Instantiate(col.reviveEffectPrefab.AbilityReadyIndicators[added], clone.transform.parent).GetComponent<AbilityReadyIndicator>();
+      if (ind != null) {
+       ind.SetSprite(ns.sprite);
+       ind.Init();
+       ind.SetColor(fillCol);
+       var ft = ind.GetComponent<FollowTransform>();
+       if (ft != null) ft.Leader = clone.transform;
+       ind.gameObject.SetActive(false);
+       indicators[added] = ind;
+      }
+     }
+     PerkRuntime.RegisterAbilityBinding(inst, pid, wepName);
+     ApplyStaticAbilityPerks(inst, pid, wepName);
+     added++;
+    }
+    clone.abilities = abilities;
+    clone.AbilityReadyIndicators = indicators;
+    // Do NOT call PrepareToRevive/ReSpawn/Spawn here: Updater will invoke clone.Init() -> BeforeSpawnInit() -> spawn anim -> Spawn() cleanly!
+   } catch (Exception e) { Plugin.Diagnostic("SpawnStartingClone failed: " + e.Message); }
+  }
+
+  // Double Jump + Time Stop Gravity Freeze 360 flight + Grappling Hook Silence + Decoy blocking
+  public static bool SlimeUpdatePrefix(SlimeController __instance, Fix __0) {
+   if (!Plugin.Active || __instance == null || __instance.IsDestroyed) return true;
+   int sid = __instance.GetInstanceID();
+   int pid = __instance.playerNumber;
+
+   // Decoy clones cannot use abilities (per user spec)
+   if (PerkRuntime.ActiveDecoySlimes.Contains(sid)) {
+    var timers = PerkRuntime.SlimeTimersField != null ? PerkRuntime.SlimeTimersField.GetValue(__instance) as Fix[] : null;
+    if (timers != null) for (int i = 0; i < timers.Length; i++) timers[i] = (Fix)(-100L);
+    return true;
+   }
+
+   // Grappling Hook Null Tether: enemy attached to silencing rope cannot use abilities
+   if (__instance.body != null && __instance.body.ropeBody != null && __instance.body.ropeBody.enabled) {
+    int rIdx = __instance.body.ropeBody.indexInArray;
+    int hookOwner;
+    if (PerkRuntime.SilencingRopes.Contains(rIdx) && PerkRuntime.HookOwnerByRopeIdx.TryGetValue(rIdx, out hookOwner) && hookOwner != pid) {
+     var timers = PerkRuntime.SlimeTimersField != null ? PerkRuntime.SlimeTimersField.GetValue(__instance) as Fix[] : null;
+     if (timers != null) for (int i = 0; i < timers.Length; i++) if (timers[i] > (Fix)0.05) timers[i] = Fix.Zero;
+    }
+   }
+
+   // Time Stop Gravity Freeze Unique: free 360-degree flight during Time Stop!
+   if (GameTime.IsTimeStopped() && PerkRuntime.ActiveTimeStopCasters.Contains(pid) && PerkRuntime.Has(pid, "time_gravity_freeze")) {
+    var p = PlayerHandler.Get().GetPlayer(pid);
+    if (p != null && __instance.body != null && __instance.playerPhysics != null) {
+     Vec2 move = p.InputVector();
+     if (Vec2.SqrMagnitude(move) > (Fix)0.04) {
+      if (__instance.playerPhysics.IsGrounded()) __instance.playerPhysics.UnGround(true, false);
+      Fix spd = __instance.playerPhysics.Speed;
+      __instance.body.selfImposedVelocity = Vec2.NormalizedSafe(move) * spd;
+      __instance.body.externalVelocity = Vec2.zero;
+     } else if (!__instance.playerPhysics.IsGrounded()) {
+      __instance.body.selfImposedVelocity = Vec2.zero;
+      __instance.body.externalVelocity = Vec2.zero;
+     }
+    }
+   }
+
+   // Double Jump check (must run before vanilla consumes JumpWasPressed or right when airborne)
+   if (PerkRuntime.Has(pid, "gen_double_jump") && __instance.playerPhysics != null && !__instance.playerPhysics.IsGrounded()) {
+    int jumpsLeft;
+    if (PerkRuntime.DoubleJumpsLeft.TryGetValue(sid, out jumpsLeft) && jumpsLeft > 0) {
+     var p = PlayerHandler.Get().GetPlayer(pid);
+     bool isInAb = PerkRuntime.SlimeIsInAbilityField != null && (bool)PerkRuntime.SlimeIsInAbilityField.GetValue(__instance);
+     if (p != null && !isInAb && p.jumpButton_PressedThisFrame() && __instance.getCurrentState() != SlimeController.State.ragdoll) {
+      PerkRuntime.DoubleJumpsLeft[sid] = jumpsLeft - 1;
+      EnsureBaseStats(__instance.playerPhysics);
+      Fix jStr = BaseJumpStr[__instance.playerPhysics.GetInstanceID()] * ComputeDynamicJumpMultiplier(__instance.playerPhysics, pid);
+      __instance.body.selfImposedVelocity = new Vec2(__instance.body.selfImposedVelocity.x, jStr);
+      __instance.body.externalVelocity = new Vec2(__instance.body.externalVelocity.x, Fix.Max(__instance.body.externalVelocity.y, Fix.Zero));
+      if (PhyGravModField != null) PhyGravModField.SetValue(__instance.playerPhysics, Fix.One);
+      AudioManager.Get().Play("jump");
+     }
+    }
+   }
+   return true;
+  }
+
+  public static void SlimeUpdatePostfix(SlimeController __instance) {
+   if (!Plugin.Active || __instance == null || __instance.IsDestroyed) return;
+   if (__instance.playerPhysics != null && __instance.playerPhysics.IsGrounded()) {
+    int sid = __instance.GetInstanceID();
+    PerkRuntime.DoubleJumpsLeft[sid] = PerkRuntime.Has(__instance.playerNumber, "gen_double_jump") ? 1 : 0;
+   }
+  }
+
+  // Unified Cooldown Engine + Division-by-Zero Guard
+  public static void CooldownPostfix(AbilityMonoBehaviour __instance, ref Fix __result) {
+   if (!Plugin.Active || Plugin.Match == null || __instance == null) return;
+   if (__result <= Fix.Zero) return;
+   int id = __instance.GetInstanceID();
+   string wep; int owner;
+   if (!PerkRuntime.AbilityWeaponById.TryGetValue(id, out wep)) return;
+   if (!PerkRuntime.AbilityOwnerById.TryGetValue(id, out owner)) return;
+   double mult = PerkRuntime.ComputeCooldownMultiplier(owner, wep);
+   Fix scaled = __result * PerkRuntime.FixFromDouble(mult);
+   // Clamp to tiny positive epsilon (0.05s) so 0-CD never triggers vanilla NaN or same-frame infinite re-enter!
+   if (scaled < (Fix)0.05) scaled = (Fix)0.05;
+   __result = scaled;
+  }
+
+  public static void CooldownProgressPrefix(ref float __0) {
+   if (float.IsNaN(__0) || float.IsInfinity(__0)) __0 = 1f;
+  }
+
+  // Scavenger (General Unique): kill resets all weapon cooldowns!
+  // Also triggers Revival Martyr Bomb!
+  public static void PlayerKillPostfix(Player __instance, int __0) {
+   if (!Plugin.Active || __instance == null) return;
+   int victimId = __instance.Id;
+   int killerId = __0;
+   if (killerId > 0 && killerId != victimId && PerkRuntime.AreEnemies(killerId, victimId)) {
+    if (PerkRuntime.Has(killerId, "gen_scavenger")) {
+     PerkRuntime.ResetAllCooldownsForPlayer(killerId);
+    }
+   }
+  }
+
+  // Custom Invincibility rules (Q12): Black Hole (already ignoreInvulnerability=true) & Squishing ALWAYS kill!
+  public static bool CollisionInvulnSquishPrefix(PlayerCollision __instance, CollisionInformation __0, ref bool __result) {
+   if (!Plugin.Active || __instance == null || !__instance.IsInvulnerable) return true;
+   if (!PerkRuntime.CustomInvulnSlimeIds.Contains(__instance.GetInstanceID())) return true;
+   if (__0.layer != LayerMask.NameToLayer("wall") || __0.colliderPP.fixTrans == null) return true;
+   bool isSquishable = ColIsSquishableField != null && (bool)ColIsSquishableField.GetValue(__instance);
+   if (!isSquishable) return true;
+   var physics = ColPhysicsField != null ? ColPhysicsField.GetValue(__instance) as PlayerPhysics : null;
+   var body = ColBodyField != null ? ColBodyField.GetValue(__instance) as PlayerBody : null;
+   var srr = __0.colliderPP.fixTrans.GetComponent<StickyRoundedRectangle>();
+   if (srr == null || physics == null || body == null || !physics.IsGrounded()) return true;
+   var ground = physics.getAttachedGround();
+   if (ground == null || ground.IsDestroyed) return true;
+   if (ground.GetGroundBody().GetInstanceID().Equals(srr.GetGroundBody().GetInstanceID())) return true;
+   if (srr.pickUpPlayersInsteadOfSquish) return true;
+   Vec2 squishOff = ColSquishOffsetField != null ? (Vec2)ColSquishOffsetField.GetValue(__instance) : Vec2.zero;
+   if (__0.collider.OverlapPoint(body.position + Vec2.ComplexMul(body.right, squishOff))) {
+    __result = __instance.killPlayer(Constants.ENVIRONMENTAL_PLAYER_ID, true, true, CauseOfDeath.Squished);
+    return false;
+   }
+   return true;
+  }
+ }
+}

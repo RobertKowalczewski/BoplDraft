@@ -1,0 +1,480 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using BepInEx;
+using BepInEx.Configuration;
+using BepInEx.Logging;
+using BoplFixedMath;
+using HarmonyLib;
+using Steamworks;
+using Steamworks.Data;
+using UnityEngine;
+using UnityEngine.SceneManagement;
+using UObj = UnityEngine.Object;
+
+namespace BoplDraft {
+ [BepInPlugin(Id, "Bopl Draft", Version)]
+ public sealed class Plugin : BaseUnityPlugin {
+  public const string Id = "local.bopldraft";
+  public const string Version = "0.4.0";
+  internal static Plugin Self;
+  internal static ConfigEntry<bool> Enabled;
+  internal static ConfigEntry<int> Goal;
+  internal static ConfigEntry<int> Seed;
+  internal static string Status = "Loading";
+  internal static Engine Match;
+  internal static readonly Dictionary<string, NamedSprite> Native = new Dictionary<string, NamedSprite>(StringComparer.OrdinalIgnoreCase);
+  internal static readonly string[] Names = {
+   "Dash","Grenade","Bow","Engine","Blink Gun","Gust","Growth Ray","Rock","Missile","Spike",
+   "Time Stop","Smoke","Platform","Revival","Roll","Shrink Ray","Black Hole","Invisibility",
+   "Meteor","Throw","Push","Tesla Coil","Mine","Teleport","Drill","Grappling Hook","Beam","Duplicator","Magnet Gun"
+  };
+  static readonly HashSet<string> StarterAttacks = new HashSet<string> { "Rock", "Grenade", "Bow", "Missile", "Roll", "Meteor", "Throw", "Drill", "Beam", "Mine" };
+
+  internal static DraftPhase State = DraftPhase.Idle;
+  static bool armed, transitioning, initialSpawnAttempted;
+  static int? pendingWinner;
+  static bool replayWarning;
+  static readonly HashSet<string> ErrorTrace = new HashSet<string>();
+  static GameSessionHandler delayedSpawn;
+  static MethodInfo startSpawn;
+  internal static readonly Queue<int> Queue = new Queue<int>();
+  internal static Build Turn;
+  internal static List<Card> Cards = new List<Card>();
+  internal static Card Replacement;
+  internal static string RoundMessage = "";
+  internal static sbyte HoveredCardIndex = -1;
+  internal static sbyte PickedCardIndex = -1;
+  internal static bool RevealWasInitial;
+  internal static float RevealStartedAt;
+  internal static float RevealEndsAt;
+
+  internal static bool HooksReady { get { return hooksReady; } }
+  internal static bool Online { get { return GameLobby.isOnlineGame && !GameLobby.isPlayingAReplay; } }
+  internal static bool Active { get { return !GameLobby.isPlayingAReplay && (Match != null || State == DraftPhase.Syncing); } }
+  internal static bool Modal {
+   get {
+    return Active && (
+     State == DraftPhase.Initial || State == DraftPhase.Draft || State == DraftPhase.Reveal ||
+     State == DraftPhase.Ready || State == DraftPhase.Complete ||
+     State == DraftPhase.Syncing || State == DraftPhase.SettlingWait);
+   }
+  }
+
+  Harmony harmony;
+  static ManualLogSource logSource;
+  static string diagnosticPath;
+  static DraftUI driver;
+  static int driverCreatedFrame;
+  static bool hooksReady;
+  static bool menuPulseLogged, onlineMenuPulseLogged, updaterPulseLogged;
+  static byte[] socketBuf = new byte[4096];
+  static readonly object diagnosticLock = new object();
+
+  static void Trace(string message) {
+   try {
+    if (diagnosticPath != null)
+     lock (diagnosticLock) { File.AppendAllText(diagnosticPath, DateTime.Now.ToString("HH:mm:ss.fff") + " " + message + Environment.NewLine); }
+   } catch { }
+  }
+  internal static void Diagnostic(string message) { Trace(message); if (logSource != null) logSource.LogInfo(message); }
+
+  static void EnsureDriver(string reason, bool late) {
+   if (driver != null && driver.isActiveAndEnabled && (!late || driver.HasTicked || Time.frameCount - driverCreatedFrame < 30)) return;
+   try {
+    if (driver != null) { driver.enabled = false; UObj.Destroy(driver.gameObject); }
+    var root = new GameObject("BoplDraftUI");
+    root.hideFlags = HideFlags.HideInHierarchy | HideFlags.DontSave;
+    UObj.DontDestroyOnLoad(root);
+    driverCreatedFrame = Time.frameCount;
+    driver = root.AddComponent<DraftUI>();
+    Diagnostic("UI object created from " + reason);
+   } catch (Exception e) { Error(e); }
+  }
+
+  static void SceneLoaded(Scene scene, LoadSceneMode mode) {
+   Diagnostic("Scene loaded: " + scene.name + " (" + scene.buildIndex + ", " + mode + ")");
+   EnsureDriver("sceneLoaded", true);
+  }
+
+  [MethodImpl(MethodImplOptions.NoInlining)] static int PatchProbe() { return 17; }
+  public static void ProbePostfix(ref int __result) { __result = 42; }
+  bool VerifyDetour() {
+   var m = typeof(Plugin).GetMethod("PatchProbe", BindingFlags.Static | BindingFlags.NonPublic);
+   harmony.Patch(m, null, new HarmonyMethod(typeof(Plugin), "ProbePostfix"));
+   int result = (int)m.Invoke(null, null);
+   Diagnostic("Harmony detour self-test: expected 42, actual " + result);
+   return result == 42;
+  }
+
+  public static void MenuPulse() { if (!menuPulseLogged) { menuPulseLogged = true; Diagnostic("Local character select Update reached"); } EnsureDriver("local menu Update", true); }
+  public static void OnlineMenuPulse() { if (!onlineMenuPulseLogged) { onlineMenuPulseLogged = true; Diagnostic("Online character select Update reached"); } EnsureDriver("online menu Update", true); }
+  public static void LocalMenu() { Diagnostic("Local character select Awake"); Reset(); DraftNet.ResetAll(); initialSpawnAttempted = false; EnsureDriver("local menu Awake", true); }
+  public static void OnlineMenu() { Diagnostic("Online character select Awake"); Reset(); DraftNet.OnEnterOnlineMenu(); initialSpawnAttempted = false; EnsureDriver("online menu Awake", true); }
+  public static void OnlineForceStart() { Diagnostic("Online ForceStartGame"); EnsureDriver("online ForceStartGame", true); DraftNet.OnOnlineForceStartGame(); }
+
+  public static bool SocketMessagePrefix(NetIdentity identity, IntPtr data, int size) {
+   if (size < DraftProtocol.HeaderSize || size > socketBuf.Length || data == IntPtr.Zero) return true;
+   if (Marshal.ReadByte(data, 0) != DraftProtocol.Magic[0] || Marshal.ReadByte(data, 1) != DraftProtocol.Magic[1] ||
+    Marshal.ReadByte(data, 2) != DraftProtocol.Magic[2] || Marshal.ReadByte(data, 3) != DraftProtocol.Magic[3]) return true;
+   if (!identity.SteamId.IsValid || SteamManager.instance == null) return false;
+   if (!new Friend(identity.SteamId).IsIn(SteamManager.instance.currentLobby.Id)) return false;
+   Marshal.Copy(data, socketBuf, 0, size);
+   DraftNet.OnSocketMessage(identity.SteamId, socketBuf, size);
+   return false;
+  }
+
+  public static void LevelInit() { EnsureDriver("level Init", true); }
+
+  private void Awake() {
+   Self = this; logSource = Logger;
+   diagnosticPath = Path.Combine(Paths.BepInExRootPath, "BoplDraft-Diagnostics.log");
+   try { File.WriteAllText(diagnosticPath, "Bopl Draft " + Version + " startup trace" + Environment.NewLine); } catch { }
+   Enabled = Config.Bind("Draft", "Enabled", true, "Enable draft mode for local and private online matches.");
+   Goal = Config.Bind("Draft", "WinningScore", 10, "First team to this many points (1 to 30 in UI).");
+   Seed = Config.Bind("Debug", "Seed", 0, "0 chooses a new seed; set nonzero to reproduce drafts.");
+   DraftConfig.InitPaths(Paths.ConfigPath);
+   DraftConfig.LoadOrGenerateConfigFile();
+
+   try {
+    SceneManager.sceneLoaded += SceneLoaded;
+    EnsureDriver("plugin Awake", false);
+    startSpawn = AccessTools.Method(typeof(GameSessionHandler), "StartSpawnPlayersRoutine");
+    harmony = new Harmony(Id);
+    if (!VerifyDetour()) throw new InvalidOperationException("Harmony detour self-test failed.");
+
+    // Core flow & online transport hooks
+    Patch(typeof(CharacterSelectHandler), "Awake", null, "LocalMenu");
+    Patch(typeof(CharacterSelectHandler), "Update", null, "MenuPulse");
+    Patch(typeof(CharacterSelectHandler_online), "Awake", null, "OnlineMenu");
+    Patch(typeof(CharacterSelectHandler_online), "Update", null, "OnlineMenuPulse");
+    Patch(typeof(CharacterSelectHandler_online), "ForceStartGame", null, "OnlineForceStart");
+    Patch(typeof(SteamSocket), "OnMessage", "SocketMessagePrefix", null);
+    Patch(typeof(GameSessionHandler), "Init", "LevelInit", null);
+    Patch(typeof(CharacterSelectHandler), "TryStartGame_inner", "LocalStartPrefix", "LocalStartPostfix");
+    Patch(typeof(GameSession), "Init", null, "SessionInit");
+    Patch(typeof(GameSessionHandler), "StartSpawnPlayersRoutine", "BeforeSpawn", null);
+    Patch(typeof(GameSessionHandler), "SpawnPlayers", null, "AfterSpawn");
+    Patch(typeof(GameSessionHandler), "WinGame", null, "Won");
+    Patch(typeof(GameSessionHandler), "DeclareGameUndecided", null, "Drawn");
+    Patch(typeof(GameSessionHandler), "ActivateWinnerTriangle", null, "ResultsReady");
+    Patch(typeof(HandleAbilitySelectUI), "OnPlayerDied", "GuardDeathSelector", null);
+    Patch(typeof(HandleAbilitySelectUI), "OnPlayerWon", "GuardWinnerSelector", null);
+    var tick = AccessTools.Method(typeof(Updater), "TickSimulation");
+    if (tick == null) throw new MissingMethodException("Updater", "TickSimulation");
+    harmony.Patch(tick, new HarmonyMethod(typeof(Plugin), "TickPrefix"), null, null, new HarmonyMethod(typeof(Plugin), "TickFinalizer"), null);
+    Patch(typeof(Host), "SaveReplay", "GuardReplay", null);
+    Patch(typeof(Host), "RecordReplayFrame", "GuardReplay", null);
+    Patch(typeof(GameSessionHandler), "LeaveGame", "Leaving", null);
+    Patch(typeof(GameSessionHandler), "InstantlyLoadAbilitySelectScene", "Leaving", null);
+    Patch(typeof(GameSessionHandler), "LoadNextLevelScene", "GuardTransition", null);
+    Patch(typeof(GameSessionHandler), "LoadAbilitySelectScene", "GuardTransition", null);
+    Patch(typeof(Updater), "Update", "FreezeSimulation", null);
+    Patch(typeof(CharacterStatsList), "OfflineUpdate", "GuardNativeStats", null);
+    Patch(typeof(CharacterStatsList), "OnlineUpdate", "GuardNativeStats", null);
+    Patch(typeof(CharacterStatsList), "OnClick_NextLevel", "GuardNativeStats", null);
+    Patch(typeof(CharacterStatsList), "OnClick_AbilitySelect", "GuardNativeStats", null);
+    Patch(typeof(CharacterStatsList), "OnNextLevelWasSuggested", "GuardNativeStats", null);
+    Patch(typeof(CharacterStatsList), "SuggestBacktoAbilitySelect", "GuardNativeStats", null);
+    Patch(typeof(AbilitySpawner), "Spawn", "BlockPickups", null);
+    Patch(typeof(DynamicAbilityPickup), "OnCollide", "BlockPickups", null);
+    Patch(typeof(SlimeController), "DropAbilities", "BlockPickups", null);
+
+    // Modular new perk runtime patches (all old v0.2.0 perks removed!)
+    GeneralPerks.InstallPatches(harmony);
+    WeaponPerks_Mobility.InstallPatches(harmony);
+    WeaponPerks_Projectiles.InstallPatches(harmony);
+    WeaponPerks_RaysAndBeams.InstallPatches(harmony);
+    WeaponPerks_ArenaAndSpells.InstallPatches(harmony);
+
+    hooksReady = true;
+    Status = "Ready / " + Catalog.Perks.Count + " perks loaded";
+    Diagnostic("Bopl Draft " + Version + " initialized with " + Catalog.Perks.Count + " perks.");
+   } catch (Exception e) {
+    hooksReady = false;
+    if (harmony != null) harmony.UnpatchSelf();
+    Status = "Initialization failed: " + e.Message;
+    Error(e);
+   }
+  }
+
+  void Patch(Type type, string method, string prefix, string postfix) {
+   var m = AccessTools.Method(type, method);
+   if (m == null) throw new MissingMethodException(type.Name, method);
+   harmony.Patch(m, prefix == null ? null : new HarmonyMethod(typeof(Plugin), prefix), postfix == null ? null : new HarmonyMethod(typeof(Plugin), postfix));
+  }
+
+  internal static void Log(string message) { Diagnostic(message); }
+  internal static void Error(Exception e) { Trace("ERROR " + e); if (logSource != null) logSource.LogError(e); Status = e.Message; }
+  public static void LocalStartPrefix() { }
+  public static void LocalStartPostfix() { }
+  public static void SessionInit() { Reset(); initialSpawnAttempted = false; armed = hooksReady && Enabled.Value && !GameLobby.isOnlineGame && !GameLobby.isPlayingAReplay; }
+  public static void Leaving() { Reset(); DraftNet.ResetAll(); initialSpawnAttempted = false; }
+
+  internal static void Reset() {
+   Match = null; armed = false; transitioning = false; delayedSpawn = null;
+   State = DraftPhase.Idle; pendingWinner = null; replayWarning = false; ErrorTrace.Clear();
+   Turn = null; Cards.Clear(); Queue.Clear(); Replacement = null; Native.Clear();
+   HoveredCardIndex = -1; PickedCardIndex = -1; RevealWasInitial = false;
+   ResetRoundState();
+   DraftNet.ResetMatch();
+  }
+
+  internal static void ResetRoundState() {
+   PerkRuntime.ResetRound();
+   GeneralPerks.ResetPhysicsCache();
+   WeaponPerks_Mobility.ResetCaches();
+   WeaponPerks_Projectiles.ResetCaches();
+   WeaponPerks_RaysAndBeams.ResetCaches();
+   WeaponPerks_ArenaAndSpells.ResetCaches();
+  }
+
+  public static bool GuardTransition() { return !Active || transitioning; }
+  public static bool GuardNativeStats() { return !Active; }
+  public static bool GuardReplay() { return !Active; }
+  public static bool GuardDeathSelector(int __0) { return !Active; }
+  public static bool GuardWinnerSelector(int __0) { return !Active; }
+  public static bool FreezeSimulation() {
+   if (!updaterPulseLogged) { updaterPulseLogged = true; Diagnostic("Updater.Update reached"); }
+   return !(Active && delayedSpawn != null && (State == DraftPhase.Initial || State == DraftPhase.Reveal || State == DraftPhase.Ready));
+  }
+  public static bool BlockPickups() { return !Active; }
+  static List<Player> Players() { return PlayerHandler.Get().PlayerList(); }
+  internal static void LoadCatalogInternal() { LoadCatalog(); }
+
+  internal static List<WeaponDef> BuildWeaponDefs() {
+   var defs = Native.Select(x => new WeaponDef(x.Key, x.Key, x.Value.isOffensiveAbility && StarterAttacks.Contains(x.Key))).OrderBy(w => w.Id, StringComparer.Ordinal).ToList();
+   if (!defs.Any(x => x.Offensive)) throw new InvalidOperationException("Native list has no offensive entries");
+   return defs;
+  }
+
+  static void LoadCatalog() {
+   var list = SteamManager.instance.abilityIcons;
+   if (list == null || list.sprites == null) throw new InvalidOperationException("Vanilla ability list missing");
+   Native.Clear();
+   foreach (var n in Names) {
+    var entries = list.sprites.Where(e => String.Equals(e.name, n, StringComparison.OrdinalIgnoreCase) && e.associatedGameObject != null && e.associatedGameObject.GetComponent<RandomAbility>() == null).ToList();
+    if (entries.Count == 1) Native.Add(n, entries[0]);
+   }
+   if (Native.Count != Names.Length) throw new InvalidOperationException("Expected 29 vanilla ability entries; found " + Native.Count);
+   PerkRuntime.CachePrefabs();
+  }
+
+  public static bool BeforeSpawn(GameSessionHandler __instance) {
+   if (!hooksReady || GameLobby.isPlayingAReplay) return true;
+   if (GameLobby.isOnlineGame) {
+    if (Match != null) { ResetRoundState(); ApplyLoadouts(); return true; }
+    return true;
+   }
+   if (!Enabled.Value) return true;
+   if (Match != null) { ResetRoundState(); ApplyLoadouts(); return true; }
+   if (initialSpawnAttempted) return true;
+   if (!armed && !GameSession.IsInitialized()) return true;
+   initialSpawnAttempted = true;
+   if (!armed) armed = true;
+   if (driver == null || !driver.HasRendered || !driver.HasTicked) { Reset(); return true; }
+   try {
+    DraftConfig.LoadOrGenerateConfigFile();
+    LoadCatalog();
+    var players = Players();
+    if (players.Count < 2 || players.Count > 4 || players.Select(p => p.Team).Distinct().Count() < 2) { Reset(); return true; }
+    var defs = BuildWeaponDefs();
+    int seed = Seed.Value == 0 ? Environment.TickCount : Seed.Value;
+    Match = new Engine(defs, Catalog.Perks, seed, Math.Max(1, Math.Min(30, Goal.Value)));
+    foreach (var p in players.OrderBy(x => x.Id)) Match.Add(p.Id, p.Team);
+    delayedSpawn = __instance;
+    State = DraftPhase.Initial;
+    RoundMessage = "Choose a starting ability";
+    StartQueue(Match.Builds.Keys);
+    Log("Initial draft ready. Seed " + seed + "; goal " + Match.Goal);
+    return false;
+   } catch (Exception e) { Error(e); Reset(); return true; }
+  }
+
+  internal static void StartQueueInternal(IEnumerable<int> ids) { StartQueue(ids); }
+  internal static void AdvanceInternal() { Advance(); }
+
+  static void StartQueue(IEnumerable<int> ids) {
+   Queue.Clear();
+   foreach (int id in ids.OrderBy(x => x)) Queue.Enqueue(id);
+   Advance();
+  }
+
+  internal static void BeginRevealInternal(sbyte pickedCardIndex) {
+   RevealWasInitial = (State == DraftPhase.Initial);
+   PickedCardIndex = pickedCardIndex;
+   HoveredCardIndex = pickedCardIndex;
+   State = DraftPhase.Reveal;
+   RevealStartedAt = Time.realtimeSinceStartup;
+   RevealEndsAt = RevealStartedAt + DraftConfig.Settings.PickRevealSeconds;
+  }
+
+  internal static void FinishRevealInternal() {
+   PickedCardIndex = -1;
+   HoveredCardIndex = -1;
+   State = RevealWasInitial ? DraftPhase.Initial : DraftPhase.Draft;
+   Advance();
+  }
+
+  static void Advance() {
+   Replacement = null; Cards = new List<Card>(); Turn = null;
+   HoveredCardIndex = -1; PickedCardIndex = -1;
+   if (Queue.Count > 0) {
+    Turn = Match.Builds[Queue.Dequeue()];
+    Cards = Match.Offer(Turn, State == DraftPhase.Initial);
+    if (Cards.Count == 0) { Advance(); }
+    return;
+   }
+   if (State == DraftPhase.Initial) {
+    State = DraftPhase.Ready;
+    RoundMessage = "All starting weapons selected";
+    MatchSaveManager.SaveRoundSnapshot(Match);
+    return;
+   }
+   if (State == DraftPhase.Draft) {
+    State = DraftPhase.Ready;
+    MatchSaveManager.SaveRoundSnapshot(Match);
+    return;
+   }
+  }
+
+  internal static void Reroll() {
+   if (Online) { DraftNet.RequestReroll(); return; }
+   if (Turn == null || Replacement != null || (State != DraftPhase.Initial && State != DraftPhase.Draft) || !Match.Reroll(Turn)) return;
+   Cards = Match.Offer(Turn, State == DraftPhase.Initial, Cards);
+   HoveredCardIndex = 0;
+  }
+
+  internal static void Pick(int index) {
+   if (Online) { DraftNet.RequestPick(index); return; }
+   if (Turn == null || (State != DraftPhase.Initial && State != DraftPhase.Draft) || index < 0 || index >= Cards.Count) return;
+   var c = Cards[index];
+   if (c.Kind == Kind.Weapon && Turn.Weapons.Count >= Turn.MaxWeaponSlots) {
+    if (Turn.MaxWeaponSlots <= 0) return;
+    Replacement = c;
+    return;
+   }
+   Commit(c, -1);
+  }
+
+  internal static void Commit(Card card, int replace) {
+   if (Online) { DraftNet.RequestCommitReplace(card, replace); return; }
+   if (Turn == null || !Cards.Contains(card)) return;
+   int idx = Cards.IndexOf(card);
+   if (!Match.Choose(Turn, card, replace)) return;
+   Replacement = null;
+   BeginRevealInternal((sbyte)idx);
+  }
+
+  internal static void ApplyLoadoutsInternal() { ApplyLoadouts(); }
+
+  static void ApplyLoadouts() {
+   foreach (var p in Players()) {
+    Build b;
+    if (!Match.Builds.TryGetValue(p.Id, out b)) throw new InvalidOperationException("Missing build for player " + p.Id);
+    // Supports 0-3 weapons cleanly (Focused Loadout T3 allows 0 weapons!)
+    int cap = b.MaxWeaponSlots;
+    var entries = b.Weapons.Take(cap).Where(w => Native.ContainsKey(w)).Select(w => Native[w]).ToList();
+    p.Abilities = new List<GameObject>(entries.Select(e => e.associatedGameObject));
+    p.AbilityIcons = new List<Sprite>(entries.Select(e => e.sprite));
+   }
+  }
+
+  internal static void RunLoadNextLevelScene() {
+   try { transitioning = true; GameSessionHandler.LoadNextLevelScene(); }
+   finally { transitioning = false; }
+  }
+
+  internal static void Continue(bool forceStart = false) {
+   if (!Active || (State != DraftPhase.Ready && State != DraftPhase.Complete)) return;
+   if (Online) { DraftNet.RequestReadyContinue(forceStart); return; }
+   try {
+    if (State == DraftPhase.Complete) { transitioning = true; GameSessionHandler.LoadAbilitySelectScene(); Reset(); return; }
+    MatchSaveManager.SaveRoundSnapshot(Match);
+    ApplyLoadouts();
+    State = DraftPhase.Fighting;
+    if (delayedSpawn != null) { var h = delayedSpawn; delayedSpawn = null; startSpawn.Invoke(h, null); }
+    else { transitioning = true; GameSessionHandler.LoadNextLevelScene(); }
+   } catch (Exception e) { Error(e); State = DraftPhase.Ready; }
+   finally { transitioning = false; }
+  }
+
+  public static void Won(int __0) {
+   if (Active && Match != null && State == DraftPhase.Fighting) QueueResult(__0);
+  }
+
+  public static void Drawn() {
+   if (Active && Match != null && State == DraftPhase.Fighting) {
+    foreach (var p in Players()) {
+     var f = AccessTools.Field(typeof(Player), "<GamesWon>k__BackingField");
+     if (f != null) f.SetValue(p, Match.Score(p.Team));
+     p.WonThisRound = false;
+    }
+    QueueResult(null);
+   }
+  }
+
+  static void QueueResult(int? winner) { pendingWinner = winner; State = DraftPhase.Settling; }
+
+  public static void ResultsReady() {
+   if (!Active || Match == null || State != DraftPhase.Settling) return;
+   try {
+    EnsureDriver("native results", true);
+    if (driver == null || !driver.HasTicked || !driver.HasRendered) { Reset(); initialSpawnAttempted = true; return; }
+    var winner = pendingWinner; pendingWinner = null;
+    if (Online) { DraftNet.OnLocalResultsReady(winner); return; }
+    FinishRound(winner);
+   } catch (Exception e) { Error(e); Reset(); initialSpawnAttempted = true; }
+  }
+
+  internal static void FinishRoundInternal(int? winner) { FinishRound(winner); }
+
+  static void FinishRound(int? winner) {
+   Match.EndRound(winner);
+   MatchSaveManager.SaveRoundSnapshot(Match);
+   RoundMessage = winner.HasValue ? ("Team " + (winner.Value + 1) + " wins round " + Match.Rounds) : ("Round " + Match.Rounds + " / draw");
+   if (Match.Finished) { State = DraftPhase.Complete; return; }
+   State = DraftPhase.Draft;
+   StartQueue(winner.HasValue ? Match.Builds.Values.Where(b => b.Team != winner.Value).Select(b => b.Id) : new int[0]);
+  }
+
+  public static void AfterSpawn() {
+   if (!Active || Match == null) return;
+   PerkRuntime.EnsureTicker();
+   try {
+    foreach (var p in Players()) {
+     Build b;
+     if (!Match.Builds.TryGetValue(p.Id, out b)) continue;
+     for (int i = 0; i < p.CurrentAbilities.Count && i < b.Weapons.Count; i++) {
+      var go = p.CurrentAbilities[i];
+      if (go != null) {
+       PerkRuntime.RegisterAbilityBinding(go, p.Id, b.Weapons[i]);
+       GeneralPerks.ApplyStaticAbilityPerks(go, p.Id, b.Weapons[i]);
+      }
+     }
+    }
+   } catch (Exception e) { Error(e); }
+  }
+
+  public static void TickPrefix(out bool __state) {
+   __state = Host.recordReplay;
+   if (Active && __state) {
+    Host.recordReplay = false;
+    if (!replayWarning) { replayWarning = true; Diagnostic("Vanilla replay recording suspended for draft simulation ticks"); }
+   }
+  }
+
+  public static Exception TickFinalizer(Exception __exception, bool __state) {
+   if (Host.recordReplay != __state) Host.recordReplay = __state;
+   if (__exception != null && Active) {
+    string key = __exception.GetType().FullName + " " + __exception.Message;
+    if (ErrorTrace.Add(key)) Error(__exception);
+   }
+   return __exception;
+  }
+ }
+}
