@@ -1,0 +1,115 @@
+Bopl Draft 0.2.0 | static audit of the supplied build
+Assembly SHA256 06a154af64ad962e534587058219fb94216c5ce53605bb9af5f77cb433a4ae07
+Lexical delimiters balanced: DraftUI.cs
+Lexical delimiters balanced: DraftCore.cs
+Lexical delimiters balanced: Plugin.cs
+Lexical delimiters balanced: CoreTests.cs
+Hook exists, unique: CharacterSelectHandler.Awake (method 2381)
+Hook exists, unique: CharacterSelectHandler.Update (method 2384)
+Hook exists, unique: GameSessionHandler.Init (method 1544)
+Hook exists, unique: CharacterSelectHandler.TryStartGame_inner (method 2379)
+Hook exists, unique: GameSession.Init (method 1535)
+Hook exists, unique: GameSessionHandler.StartSpawnPlayersRoutine (method 1549)
+Hook exists, unique: GameSessionHandler.SpawnPlayers (method 1548)
+Hook exists, unique: GameSessionHandler.WinGame (method 1563)
+Hook exists, unique: GameSessionHandler.DeclareGameUndecided (method 1558)
+Hook exists, unique: GameSessionHandler.ActivateWinnerTriangle (method 1561)
+Hook exists, unique: HandleAbilitySelectUI.OnPlayerDied (method 2494)
+Hook exists, unique: HandleAbilitySelectUI.OnPlayerWon (method 2497)
+Hook exists, unique: Player.Kill (method 1918)
+Hook exists, unique: Drill.OnEnterAbility (method 89)
+Hook exists, unique: Drill.startDrill (method 91)
+Hook exists, unique: Drill.UpdateSim (method 97)
+Hook exists, unique: PlayerCollision.KillPlayerOnCollision (method 1980)
+Hook exists, unique: GameSessionHandler.LeaveGame (method 1542)
+Hook exists, unique: GameSessionHandler.LoadNextLevelScene (method 1553)
+Hook exists, unique: GameSessionHandler.LoadAbilitySelectScene (method 1555)
+Hook exists, unique: Updater.Update (method 1804)
+Hook exists, unique: CharacterStatsList.OfflineUpdate (method 2433)
+Hook exists, unique: CharacterStatsList.OnClick_NextLevel (method 2420)
+Hook exists, unique: CharacterStatsList.OnClick_AbilitySelect (method 2421)
+Hook exists, unique: AbilitySpawner.Spawn (method 1392)
+Hook exists, unique: DynamicAbilityPickup.OnCollide (method 1505)
+Hook exists, unique: SlimeController.DropAbilities (method 2132)
+Hook exists, unique: SlimeController.Spawn (method 2148)
+Hook exists, unique: Ability.GetCooldown (method 1359)
+Hook exists, unique: InstantAbility.GetCooldown (method 1631)
+Hook exists, unique: Item.set_OwnerId (method 1650)
+Hook exists, unique: BlackHole.set_OwnerId (method 905)
+Hook exists, unique: Shockwave.SetPlayerId (method 2120)
+Hook exists, unique: TimeStop.SetPlayerId (method 1350)
+Hook exists, unique: RocketEngine.UpdateSim (method 1180)
+Hook exists, unique: Teleport.CastAbility (method 3169)
+Hook exists, unique: Player.UpdatePlayer (method 1901)
+Hook exists, unique: ReviveParticle.InitRevive (method 2095)
+Hook exists, unique: ReviveParticle.UpdateSim (method 2097)
+Fix field + IL read: BounceBall.maxDuration -> LateUpdateSim
+Fix field + IL read: BounceBall.playerCollisionBounce -> OnCollide
+Fix field + IL read: Dash.leaveSpeed -> ExitAbility
+Fix field + IL read: Dash.pauseLength -> UpdateSim
+Fix field + IL read: Roll.MaxSpeed -> ReleaseDash
+Fix field + IL read: Roll.chargeTime -> OldUpdate
+Fix field + IL read: BowTransform.ArrowSpeed -> Shoot
+Fix field + IL read: Drill.rotationSpeedAir -> UpdateSim
+Fix field + IL read: Drill.drillstr -> UpdateSim
+Fix field + IL read: Beam.angularAimSpeed -> UpdateSim
+Fix field + IL read: Beam.maxTime -> UpdateBeam, UpdateSim
+Fix field + IL read: Beam.maxTimeAir -> UpdateBeam, UpdateSim
+Fix field + IL read: PlatformTransform.SizeChangeSpeed -> UpdateSim
+Fix field + IL read: PlatformTransform.maxArea -> UpdateSim, GetNewSize
+Fix field + IL read: MeteorSmash.playerPushForce -> Dash
+Fix field + IL read: MeteorSmash.minHoldTime -> Jump
+Fix field + IL read: ControlPlatform.platformForce -> UpdateSim
+Fix field + IL read: MagnetGun.pickupRadius -> OnDrawGizmos, TryPickupNearbyItems
+Fix field + IL read: MagnetGun.maxPullDuration -> TryPullItems, UpdateSim
+Fix field + IL read: MagnetGun.FireForceMines -> Shoot
+Fix field + IL read: MagnetGun.FireForce -> Shoot
+Fix field + IL read: MagnetGun.FireRagdollForce -> Shoot
+Fix field + IL read: MagnetGun.FireBlackHoleForce -> Shoot
+Fix field + IL read: MagnetGun.FireRockForce -> Shoot
+Fix field + IL read: MagnetGun.FireMissileForce -> Shoot
+Fix field + IL read: MagnetGun.FireBoulderForce -> Shoot
+Fix field + IL read: MachoThrow2.throwSpeed -> Fire
+Fix field + IL read: MachoThrow2.quickThrowStr -> Fire
+Fix field + IL read: ThrowItem2.maxThrowForce -> Fire
+Fix field + IL read: ThrowItem2.ThrowForceGainSpeed -> Fire, UpdateSim
+Fix field + IL read: PlaceRocketEngine.castForce -> Place
+Fix field + IL read: Spike.castForce -> CastSpike
+Fix field + IL read: PlaceSparkNode.castForce -> Place
+Fix field + IL read: ShootQuantum.maxDistance -> Shoot, BlinkObject
+Fix field + IL read: ShootQuantum.WallDuration -> BlinkObject
+Fix field + IL read: ShootScaleChange.maxDistance -> Shoot, ApplyScaleChange
+Fix field + IL read: GunTransform.KnockBack -> Fire
+Fix field + IL read: ShootScaleChange.maxDistance -> Shoot, ApplyScaleChange
+Fix field + IL read: GunTransform.KnockBack -> Fire
+Fix field + IL read: ShootDuplicator.maxDistance -> Shoot
+Fix field + IL read: ShootDuplicator.tripleRaycastRadius -> Shoot
+Fix field + IL read: HookshotInstant.hookSpeed -> FireHook
+Fix field + IL read: HookshotInstant.ReelInSpeed -> ReelInSegment, UseAbility
+Fix field + IL read: Teleport.radius -> CastAbility, OnDrawGizmos
+Fix field + IL read: Invisibility.cooldown -> OnInvisibiltyEnded
+Fix field + IL read: CastSpell.castTime -> UpdateSim
+Fix field + IL read: Missile.accel -> UpdateSim
+Fix field + IL read: Missile.minimumForwardsSpeed -> UpdateSim
+Fix field + IL read: Mine.TimeBeforeArmed -> Update, LateUpdateSim
+Fix field + IL read: Mine.chaseStrength -> LateUpdateSim
+Fix field + IL read: SmokeGrenadeExplode2.spread -> SpawnCloud
+Fix field + IL read: Grenade.detonationTime -> Init
+Fix field + IL read: Grenade.selfDestructDelay -> UpdateSim
+Fix field + IL read: BlackHole.G -> GravityForce
+Fix field + IL read: BlackHole.influenceRadiusMultiplier -> UpdateSim
+Fix field + IL read: Shockwave.radius -> ActivateShockWave, OnDrawGizmosSelected
+Fix field + IL read: Shockwave.defaultForce -> ActivateShockWave, UpdateHitObjects
+Fix field + IL read: Shockwave.platformForce -> UpdateHitObjects
+Fix field + IL read: TeleportIndicator.teleportRadius -> OnDrawGizmos, DoTeleport
+Fix field + IL read: ReviveParticle.speed -> UpdateSim
+Fix field + IL read: PlayerPhysics.maxSpeed -> get_Speed, MachoMove, Move, AirealMovement
+Fix field + IL read: PlayerPhysics.jumpStrength -> Jump
+Fix field + IL read: PlayerPhysics.maxSpeed -> get_Speed, MachoMove, Move, AirealMovement
+Fix field + IL read: PlayerPhysics.gravity_accel -> AddGravityFactor
+Fix field + IL read: PlayerPhysics.airAccel -> AirealMovement
+Fix field + IL read: PlayerPhysics.accel -> MachoMove, Move
+All 29 card names match the serialized vanilla list; NullAbility and Random excluded.
+No C# compiler or Unity runtime available here. Lexical/metadata/IL checks are NOT compilation or gameplay testing.
+
+Additional review: Unity GUIStyle.Draw(Rect, GUIContent, bool, bool, bool, bool), GUIStyle.border setter, and GameObject.GetComponentInChildren(Type, bool) were checked against the supplied Unity managed libraries. Player.UpdatePlayer reads and increments the invisibility clock using the native fixed delta; RocketEngine.UpdateSim reads its burn timer and force curve; ReviveParticle.UpdateSim checks arrival and calls ReSpawn; the new timer hooks target those paths. TimeStop.duration is a native float rather than Fix. These checks do not establish end-to-end hook correctness.

@@ -1,0 +1,3 @@
+PASS: 574,527 independent model assertions, 62,885 later drafts.
+New perk offers: Common 33.8%, Epic 28.8%, Legendary 8.2%, Rare 29.2%
+Model check only; C# suite and Unity gameplay require Windows installation.

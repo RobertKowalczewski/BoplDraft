@@ -1,0 +1,71 @@
+﻿Perk,Ability,Rarity,Level I benefit,Level II benefit,Level I tradeoff,Level II tradeoff
+Spring Legs,General,Common,Jump impulse +12%,Jump impulse +24%,None,None
+Quick Feet,General,Common,Movement speed +12%,Movement speed +24%,None,None
+Air Dancer,General,Common,Air acceleration +20%,Air acceleration +40%,None,None
+Light Step,General,Common,Normal slime gravity -12%,Normal slime gravity -24%,None,None
+Quick Start,General,Common,Ground acceleration +20%,Ground acceleration +40%,None,None
+Efficient,General,Rare,Reusable cooldowns -12%,Reusable cooldowns -24%,None,None
+Moonwalker,General,Epic,Normal slime gravity -25%,Normal slime gravity -50%,Air acceleration -15%,Air acceleration -30%
+Overclock,General,Epic,Reusable cooldowns -23%,Reusable cooldowns -46%,Movement speed -15%,Movement speed -30%
+Jet Legs,General,Epic,Jump impulse +30%,Jump impulse +60%,Normal slime gravity +18%,Normal slime gravity +36%
+Speed Demon,General,Epic,Movement speed +27%,Movement speed +54%,Reusable cooldowns +15%,Reusable cooldowns +30%
+Rocket Legs,General,Legendary,Jump impulse +40%,Jump impulse +80%,Reusable cooldowns +22%,Reusable cooldowns +44%
+Patient Stone,Rock,Rare,Rock duration +20%,Rock duration +40%,None,None
+Pinball,Rock,Epic,Player-contact rebound +35%,Player-contact rebound +70%,Rock cooldown +15%,Rock cooldown +30%
+Rolling Thunder,Rock,Epic,Rock cooldown -23%,Rock cooldown -46%,Rock duration -20%,Rock duration -40%
+Afterburner,Dash,Rare,Dash exit speed +20%,Dash exit speed +40%,None,None
+Quick Draw,Dash,Epic,Dash anticipation time -23%,Dash anticipation time -46%,Dash cooldown +15%,Dash cooldown +30%
+Roadrunner,Roll,Epic,Maximum Roll speed +30%,Maximum Roll speed +60%,Roll charge time +15%,Roll charge time +30%
+Fast Lane,Roll,Rare,Roll charge time -18%,Roll charge time -36%,None,None
+Longshot,Bow,Rare,Arrow speed +22%,Arrow speed +44%,None,None
+Quiver,Bow,Rare,Bow cooldown -15%,Bow cooldown -30%,None,None
+Corkscrew,Drill,Rare,Drill air steering speed +28%,Drill air steering speed +56%,None,None
+Tunnel Vision,Drill,Epic,Drilling strength +30%,Drilling strength +60%,Air steering speed -15%,Air steering speed -30%
+Precision Optics,Beam,Rare,Beam aiming speed +25%,Beam aiming speed +50%,None,None
+Sustained Fire,Beam,Epic,Beam operating time +30%,Beam operating time +60%,Beam aiming speed -15%,Beam aiming speed -30%
+Quick Builder,Platform,Rare,Platform resizing speed +25%,Platform resizing speed +50%,None,None
+Architecture,Platform,Epic,Platform maximum area +35%,Platform maximum area +70%,Resizing speed -15%,Resizing speed -30%
+Earthquake,Meteor,Epic,Meteor player push force +35%,Meteor player push force +70%,Meteor cooldown +15%,Meteor cooldown +30%
+Free Fall,Meteor,Rare,Minimum Meteor hold time -18%,Minimum Meteor hold time -36%,None,None
+Bulldozer,Push,Epic,Platform force +35%,Platform force +70%,Push cooldown +15%,Push cooldown +30%
+Moving Day,Push,Rare,Push cooldown -15%,Push cooldown -30%,None,None
+Industrial Magnet,Magnet Gun,Epic,Magnet capture radius +25%,Magnet capture radius +50%,Maximum pull time -15%,Maximum pull time -30%
+Rail Launcher,Magnet Gun,Legendary,Object launch forces +40%,Object launch forces +80%,Capture radius -15%,Capture radius -30%
+Catapult,Throw,Epic,Terrain throw speed +30%,Terrain throw speed +60%,Throw cooldown +15%,Throw cooldown +30%
+Shot Put,Throw,Rare,Quick throw strength +25%,Quick throw strength +50%,None,None
+Outfielder,Grenade,Rare,Maximum grenade throw force +25%,Maximum grenade throw force +50%,None,None
+Hot Potato,Grenade,Epic,Grenade fuse time -20%,Grenade fuse time -40%,Grenade cooldown +15%,Grenade cooldown +30%
+Smokescreen,Smoke,Epic,Smoke cloud spread +30%,Smoke cloud spread +60%,Smoke cooldown +15%,Smoke cooldown +30%
+Smoke Pitcher,Smoke,Rare,Throw force charge speed +25%,Throw force charge speed +50%,None,None
+Hair Trigger,Mine,Rare,Mine arming time -20%,Mine arming time -40%,None,None
+Bloodhound,Mine,Epic,Mine pursuit force +35%,Mine pursuit force +70%,Mine arming time +20%,Mine arming time +40%
+Rocket Fuel,Missile,Rare,Missile acceleration +25%,Missile acceleration +50%,None,None
+Cruise Missile,Missile,Epic,Minimum forward speed +30%,Minimum forward speed +60%,Missile cooldown +15%,Missile cooldown +30%
+Wide Gust,Gust,Epic,Gust radius +25%,Gust radius +50%,Gust force -15%,Gust force -30%
+Hurricane,Gust,Epic,Gust repulsion force +35%,Gust repulsion force +70%,Gust cooldown +15%,Gust cooldown +30%
+Event Horizon,Black Hole,Epic,Black hole influence radius +25%,Black hole influence radius +50%,Attraction strength -15%,Attraction strength -30%
+Singularity,Black Hole,Legendary,Black hole gravity strength +35%,Black hole gravity strength +70%,Influence radius -15%,Influence radius -30%
+Long Burn,Engine,Epic,Engine burn duration +30%,Engine burn duration +60%,Engine cooldown +18%,Engine cooldown +36%
+Kickstarter,Engine,Rare,Terrain impulse on placement +35%,Terrain impulse on placement +70%,None,None
+Seismic Spike,Spike,Rare,Terrain impulse on cast +30%,Terrain impulse on cast +60%,None,None
+Spike Garden,Spike,Rare,Spike cooldown -16%,Spike cooldown -32%,None,None
+Power Plant,Tesla Coil,Rare,Terrain impulse on placement +35%,Terrain impulse on placement +70%,None,None
+Circuit Breaker,Tesla Coil,Rare,Tesla Coil cooldown -16%,Tesla Coil cooldown -32%,None,None
+Far Sight,Blink Gun,Rare,Blink ray range +25%,Blink ray range +50%,None,None
+Phase Shift,Blink Gun,Epic,Wall displacement duration +30%,Wall displacement duration +60%,Blink cooldown +15%,Blink cooldown +30%
+Long Growth,Growth Ray,Rare,Growth Ray range +25%,Growth Ray range +50%,None,None
+Steady Growth,Growth Ray,Rare,Growth Ray recoil -25%,Growth Ray recoil -50%,None,None
+Long Shrink,Shrink Ray,Rare,Shrink Ray range +25%,Shrink Ray range +50%,None,None
+Steady Shrink,Shrink Ray,Rare,Shrink Ray recoil -25%,Shrink Ray recoil -50%,None,None
+Copy Machine,Duplicator,Rare,Duplication ray range +25%,Duplication ray range +50%,None,None
+Wide Copy,Duplicator,Epic,Duplication ray spread +35%,Duplication ray spread +70%,Duplicator cooldown +15%,Duplicator cooldown +30%
+Quick Hook,Grappling Hook,Rare,Hook launch speed +25%,Hook launch speed +50%,None,None
+Winch,Grappling Hook,Epic,Reel-in speed +35%,Reel-in speed +70%,Hook launch speed -15%,Hook launch speed -30%
+Mass Transit,Teleport,Epic,Caster-side exchange radius +25%,Caster-side exchange radius +50%,Teleport cooldown +15%,Teleport cooldown +30%
+Gateway,Teleport,Rare,Marker-side exchange radius +22%,Marker-side exchange radius +44%,None,None
+Ghost,Invisibility,Epic,Invisibility duration +25%,Invisibility duration +50%,Invisibility cooldown +20%,Invisibility cooldown +40%
+Vanishing Act,Invisibility,Rare,Invisibility cooldown -15%,Invisibility cooldown -30%,None,None
+Early Freeze,Time Stop,Epic,Time Stop charge time -18%,Time Stop charge time -36%,Time Stop duration -12%,Time Stop duration -24%
+Stolen Seconds,Time Stop,Legendary,Time Stop duration +25%,Time Stop duration +50%,Time Stop charge time +20%,Time Stop charge time +40%
+Homeward Bound,Revival,Rare,Travel speed to revival marker +30%,Travel speed to revival marker +60%,None,None
+Second Wind,Revival,Epic,Movement speed after revival +30%,Movement speed after revival +60%,Travel speed to marker -15%,Travel speed to marker -30%
