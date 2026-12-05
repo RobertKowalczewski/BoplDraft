@@ -45,6 +45,9 @@ namespace BoplDraft {
   static readonly FieldInfo ThrowInfoF = AccessTools.Field(typeof(MachoThrow2), "playerInfo");
   static readonly FieldInfo ThrowHeldF = AccessTools.Field(typeof(MachoThrow2), "heldBoulder");
   static readonly FieldInfo ThrowBodyF = AccessTools.Field(typeof(MachoThrow2), "body");
+  static readonly FieldInfo ThrowPhyF = AccessTools.Field(typeof(MachoThrow2), "physics");
+  static readonly FieldInfo ThrowStateF = AccessTools.Field(typeof(MachoThrow2), "state");
+  static readonly FieldInfo ThrowAnimF = AccessTools.Field(typeof(MachoThrow2), "animator");
 
   static readonly Dictionary<int, Fix> BaseTiMaxForce = new Dictionary<int, Fix>();
   static readonly Dictionary<int, Fix> BaseTiMinForce = new Dictionary<int, Fix>();
@@ -95,6 +98,8 @@ namespace BoplDraft {
    h.Patch(AccessTools.Method(typeof(Explosion), "Init"), null, new HarmonyMethod(typeof(WeaponPerks_Projectiles), "ExplosionInitPostfix"));
 
    // Throw (MachoThrow2 / Boulder)
+   h.Patch(AccessTools.Method(typeof(MachoThrow2), "OnEnterAbility"), null, new HarmonyMethod(typeof(WeaponPerks_Projectiles), "ThrowEnterPostfix"));
+   h.Patch(AccessTools.Method(typeof(MachoThrow2), "UpdateSim"), new HarmonyMethod(typeof(WeaponPerks_Projectiles), "ThrowUpdatePrefix"), null);
    h.Patch(AccessTools.Method(typeof(MachoThrow2), "SpawnBoulder"), null, new HarmonyMethod(typeof(WeaponPerks_Projectiles), "ThrowSpawnBoulderPostfix"));
    h.Patch(AccessTools.Method(typeof(MachoThrow2), "Fire"), null, new HarmonyMethod(typeof(WeaponPerks_Projectiles), "ThrowFirePostfix"));
    h.Patch(AccessTools.Method(typeof(MachoThrow2), "ExitAbility", new Type[] { typeof(AbilityExitInfo) }), null, new HarmonyMethod(typeof(WeaponPerks_Projectiles), "ThrowExitPostfix"));
@@ -959,6 +964,54 @@ namespace BoplDraft {
   }
 
   // ==================== THROW (MACHOTHROW2 / BOULDER) ====================
+  public static void ThrowEnterPostfix(MachoThrow2 __instance) {
+   if (!Plugin.Active || __instance == null) return;
+   var info = (PlayerInfo)ThrowInfoF.GetValue(__instance);
+   ApplyStatic(__instance.gameObject, info.playerId, "Throw");
+   PerkRuntime.ThrowPickupAccum[__instance.GetInstanceID()] = Fix.Zero;
+  }
+
+  // Quick Lift Common (+30%/tier pickup speed): MachoThrow2 pickup is driven by SpriteAnimator("enter")!
+  // Deterministically advance extra animation frames during ThrowState.enter (0) and ThrowState.pickup (1)!
+  public static void ThrowUpdatePrefix(MachoThrow2 __instance) {
+   if (!Plugin.Active || __instance == null || !__instance.gameObject.activeInHierarchy) return;
+   var info = (PlayerInfo)ThrowInfoF.GetValue(__instance);
+   int pid = info.playerId;
+   if (pid <= 0 || GameTime.IsTimeStoppedFor(pid)) return;
+   Fix pickMul = PerkRuntime.IncreaseFix(pid, "throw_pickup");
+   if (pickMul <= Fix.One || ThrowStateF == null || ThrowAnimF == null) return;
+   int st = Convert.ToInt32(ThrowStateF.GetValue(__instance));
+   if (st == 0 || st == 1) {
+    var anim = ThrowAnimF.GetValue(__instance) as SpriteAnimator;
+    if (anim != null) {
+     int tid = __instance.GetInstanceID();
+     Fix acc;
+     PerkRuntime.ThrowPickupAccum.TryGetValue(tid, out acc);
+     acc += (pickMul - Fix.One);
+     int guard = 0;
+     while (acc >= Fix.One && guard < 12) {
+      acc -= Fix.One;
+      guard++;
+      anim.UpdateAnimations();
+      int curSt = Convert.ToInt32(ThrowStateF.GetValue(__instance));
+      if (curSt != 0 && curSt != 1) { acc = Fix.Zero; break; }
+     }
+     PerkRuntime.ThrowPickupAccum[tid] = acc;
+    }
+   }
+  }
+
+  static void ApplyHeavyHitterScale(Boulder b, int pid) {
+   if (b == null || b.IsDestroyed || b.hitbox == null) return;
+   int bid = b.GetInstanceID();
+   if (!PerkRuntime.BoulderHeavyApplied.Add(bid)) return;
+   int heavyStages = (int)Math.Round(PerkRuntime.Val(pid, "throw_heavy"));
+   if (heavyStages > 0) {
+    b.hitbox.Scale = Fix.Clamp(b.hitbox.Scale + PerkRuntime.GrowthStageDelta(heavyStages), (Fix)0.3, (Fix)3L);
+    b.hitbox.UpdatePhysicsPositions();
+   }
+  }
+
   public static void ThrowSpawnBoulderPostfix(MachoThrow2 __instance) {
    if (!Plugin.Active || __instance == null) return;
    var info = (PlayerInfo)ThrowInfoF.GetValue(__instance);
@@ -970,10 +1023,7 @@ namespace BoplDraft {
    PerkRuntime.BoulderOwnerById[bid] = pid;
 
    // Heavy Hitter Rare: picked-up boulders grow +1/+2/+3 stages
-   int heavyStages = (int)Math.Round(PerkRuntime.Val(pid, "throw_heavy"));
-   if (heavyStages > 0 && b.hitbox != null) {
-    b.hitbox.Scale = Fix.Clamp(b.hitbox.Scale + PerkRuntime.GrowthStageDelta(heavyStages), (Fix)0.3, (Fix)3L);
-   }
+   ApplyHeavyHitterScale(b, pid);
 
    // Spiked Boulder Unique: after picking up rock, a Spike appears on opposite side of the picked-up boulder!
    if (PerkRuntime.Has(pid, "throw_spike") && PerkRuntime.BoulderSpiked.Add(bid)) {
@@ -1029,10 +1079,19 @@ namespace BoplDraft {
    int bid = thrown.GetInstanceID();
    PerkRuntime.BoulderOwnerById[bid] = pid;
 
-   // Quick-throw support for Heavy Hitter & Spiked Boulder (SpawnBoulder doesn't run on quickThrow)
+   // Quick-throw support for Heavy Hitter & Spiked Boulder (SpawnBoulder doesn't run on immediate quickThrow!)
+   ApplyHeavyHitterScale(thrown, pid);
    if (PerkRuntime.Has(pid, "throw_spike") && PerkRuntime.BoulderSpiked.Add(bid)) {
     SpawnOppositeSideBoulderSpike(thrown, __instance, pid);
    }
+
+   // Track source platform & throw tick so Demolition Rock never explodes on the platform you just ripped it off of!
+   var phy = ThrowPhyF != null ? ThrowPhyF.GetValue(__instance) as PlayerPhysics : null;
+   var srcGround = phy != null ? phy.getAttachedGround() : null;
+   if (srcGround != null && !srcGround.IsDestroyed) {
+    PerkRuntime.BoulderSourcePlatform[bid] = srcGround.gameObject.GetInstanceID();
+   }
+   PerkRuntime.BoulderThrowTick[bid] = Updater.SimulationTicks;
 
    // Zero-G Rock Unique: set BOTH BoplBody & DPhysicsRoundedRect gravityScale = 0 and register in ZeroGBoulders
    // so Boulder.UpdateSim()'s deferred Drop() cannot reset gravity back to 1 on the next tick!
@@ -1045,9 +1104,10 @@ namespace BoplDraft {
    if (PerkRuntime.Has(pid, "throw_heavy") && thrown.hitbox != null && thrown.hitbox.Scale > Fix.One) {
     thrown.body.velocity = thrown.body.velocity * Fix.Sqrt(thrown.hitbox.Scale);
    }
-   // Demolition Rock Unique: explodes on impact with another platform (boulder survives!)
+   // Demolition Rock Unique: explodes on impact with every new terrain platform (boulder survives!)
    if (PerkRuntime.Has(pid, "throw_explode")) {
     PerkRuntime.BoulderExplodeOnHit.Add(bid);
+    PerkRuntime.BoulderTouchedPlatforms[bid] = new HashSet<int>();
    }
    // Ricochet Boulder Rare: super-bounciness for first 1/2/3 wall hits
    int ric = (int)Math.Round(PerkRuntime.Val(pid, "throw_ricochet"));
@@ -1101,27 +1161,55 @@ namespace BoplDraft {
    int owner;
    if (!PerkRuntime.BoulderOwnerById.TryGetValue(bid, out owner)) return;
 
-   bool checkExplode = PerkRuntime.BoulderExplodeOnHit.Contains(bid) && !PerkRuntime.BoulderExplodedOnce.Contains(bid);
+   // Never explode or ricochet while the boulder is still being held before throw!
+   if (!__instance.HasBeenDropped()) return;
+
+   bool checkExplode = PerkRuntime.BoulderExplodeOnHit.Contains(bid);
    int ricLeft = 0;
    PerkRuntime.BoulderRicochetsLeft.TryGetValue(bid, out ricLeft);
    if (!checkExplode && ricLeft <= 0) return;
 
+   int throwTick;
+   PerkRuntime.BoulderThrowTick.TryGetValue(bid, out throwTick);
+   int ticksSinceThrow = Updater.SimulationTicks - throwTick;
+   int srcPlatId = 0;
+   PerkRuntime.BoulderSourcePlatform.TryGetValue(bid, out srcPlatId);
+
    // Detect platform contact around boulder
-   PhysicsParent[] hits = new PhysicsParent[8];
-   Fix rad = (__instance.hitbox != null ? __instance.hitbox.radius * __instance.hitbox.Scale : Fix.One) + (Fix)0.8;
+   PhysicsParent[] hits = new PhysicsParent[12];
+   Fix rad = (__instance.hitbox != null ? __instance.hitbox.radius * __instance.hitbox.Scale : Fix.One) + (Fix)0.65;
    int n = DetPhysics.Get().circleCastRoundedRect(__instance.body.position, rad, ref hits);
+   bool stillTouchingSource = false;
    for (int i = 0; i < n; i++) {
     if (hits[i].fixTrans == null || hits[i].fixTrans.gameObject == __instance.gameObject) continue;
+    int hitGoId = hits[i].fixTrans.gameObject.GetInstanceID();
+    if (srcPlatId != 0 && hitGoId == srcPlatId && ticksSinceThrow < 14) {
+     stillTouchingSource = true;
+     continue;
+    }
     if (checkExplode) {
-     PerkRuntime.BoulderExplodedOnce.Add(bid);
-     PerkRuntime.SpawnExplosion(__instance.body.position, (Fix)1.7, owner, true);
+     HashSet<int> touched;
+     if (!PerkRuntime.BoulderTouchedPlatforms.TryGetValue(bid, out touched)) {
+      touched = new HashSet<int>();
+      PerkRuntime.BoulderTouchedPlatforms[bid] = touched;
+     }
+     int lastExp;
+     PerkRuntime.BoulderLastExplodeTick.TryGetValue(bid, out lastExp);
+     if (touched.Add(hitGoId) && Updater.SimulationTicks - lastExp >= 4) {
+      PerkRuntime.BoulderLastExplodeTick[bid] = Updater.SimulationTicks;
+      // Brief owner grace during first 10 ticks after throw so close-range launches never insta-kill thrower
+      PerkRuntime.SpawnExplosion(__instance.body.position, (Fix)1.7, owner, ticksSinceThrow >= 10);
+     }
     }
     if (ricLeft > 0) {
      ricLeft--;
      PerkRuntime.BoulderRicochetsLeft[bid] = ricLeft;
      if (ricLeft <= 0) __instance.body.bounciness = __instance.bouncinessWhenDropped01;
     }
-    break;
+   }
+   // Once boulder leaves the source platform cleanly, it CAN explode on it if it later returns!
+   if (srcPlatId != 0 && !stillTouchingSource && ticksSinceThrow >= 6) {
+    PerkRuntime.BoulderSourcePlatform.Remove(bid);
    }
   }
  }

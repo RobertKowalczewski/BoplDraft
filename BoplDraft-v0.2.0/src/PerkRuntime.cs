@@ -110,6 +110,8 @@ namespace BoplDraft {
   public static readonly Dictionary<int, int> DashNeedsButtonRelease = new Dictionary<int, int>();
   public static readonly Dictionary<int, Fix> BeamChargeAccum = new Dictionary<int, Fix>();
   public static readonly Dictionary<int, Fix> MeteorChargeAccum = new Dictionary<int, Fix>();
+  public static readonly Dictionary<int, Fix> ThrowPickupAccum = new Dictionary<int, Fix>();
+  public static readonly Dictionary<int, Fix> PlatAnimAccum = new Dictionary<int, Fix>();
   public static readonly Dictionary<int, Fix> GustRangeMulById = new Dictionary<int, Fix>();
   public static readonly Dictionary<int, Fix> RoundSpawnInvulnTimers = new Dictionary<int, Fix>();
   public static readonly HashSet<int> ActiveDecoyRenderers = new HashSet<int>();
@@ -133,6 +135,11 @@ namespace BoplDraft {
   public static readonly Dictionary<int, int> BoulderOwnerById = new Dictionary<int, int>();
   public static readonly HashSet<int> BoulderExplodeOnHit = new HashSet<int>();
   public static readonly HashSet<int> BoulderExplodedOnce = new HashSet<int>();
+  public static readonly HashSet<int> BoulderHeavyApplied = new HashSet<int>();
+  public static readonly Dictionary<int, int> BoulderSourcePlatform = new Dictionary<int, int>();
+  public static readonly Dictionary<int, int> BoulderThrowTick = new Dictionary<int, int>();
+  public static readonly Dictionary<int, HashSet<int>> BoulderTouchedPlatforms = new Dictionary<int, HashSet<int>>();
+  public static readonly Dictionary<int, int> BoulderLastExplodeTick = new Dictionary<int, int>();
   public static readonly HashSet<int> BoulderSpiked = new HashSet<int>();
   public static readonly Dictionary<int, Boulder> PendingBoulderRide = new Dictionary<int, Boulder>();
   public static readonly Dictionary<int, int> MissileSiblingGroup = new Dictionary<int, int>();
@@ -172,6 +179,10 @@ namespace BoplDraft {
   public static readonly HashSet<int> MissileHasSplit = new HashSet<int>();
   public static readonly Dictionary<int, int> SpikeChainRemaining = new Dictionary<int, int>();
   public static readonly Dictionary<int, HashSet<int>> SpikeVisitedPlatforms = new Dictionary<int, HashSet<int>>();
+  public static readonly Dictionary<int, int> SpikeCastIdBySpike = new Dictionary<int, int>();
+  public static readonly Dictionary<int, List<SpikeAttack>> ActiveChainSpikesByPlayer = new Dictionary<int, List<SpikeAttack>>();
+  public static readonly Dictionary<int, int> LastChainCastIdByPlayer = new Dictionary<int, int>();
+  public static int NextSpikeCastId;
   public static readonly Dictionary<int, int> SpikeOwnerById = new Dictionary<int, int>();
   public static readonly Dictionary<int, Fix> SpikeAgeById = new Dictionary<int, Fix>();
   public static readonly HashSet<int> SpikeBonusNoCap = new HashSet<int>();
@@ -302,6 +313,8 @@ namespace BoplDraft {
    DashNeedsButtonRelease.Clear();
    BeamChargeAccum.Clear();
    MeteorChargeAccum.Clear();
+   ThrowPickupAccum.Clear();
+   PlatAnimAccum.Clear();
    GustRangeMulById.Clear();
    RoundSpawnInvulnTimers.Clear();
    ActiveDecoyRenderers.Clear();
@@ -325,6 +338,11 @@ namespace BoplDraft {
    BoulderOwnerById.Clear();
    BoulderExplodeOnHit.Clear();
    BoulderExplodedOnce.Clear();
+   BoulderHeavyApplied.Clear();
+   BoulderSourcePlatform.Clear();
+   BoulderThrowTick.Clear();
+   BoulderTouchedPlatforms.Clear();
+   BoulderLastExplodeTick.Clear();
    BoulderSpiked.Clear();
    PendingBoulderRide.Clear();
    MissileSiblingGroup.Clear();
@@ -364,6 +382,10 @@ namespace BoplDraft {
    MissileHasSplit.Clear();
    SpikeChainRemaining.Clear();
    SpikeVisitedPlatforms.Clear();
+   SpikeCastIdBySpike.Clear();
+   ActiveChainSpikesByPlayer.Clear();
+   LastChainCastIdByPlayer.Clear();
+   NextSpikeCastId = 0;
    SpikeOwnerById.Clear();
    SpikeAgeById.Clear();
    SpikeBonusNoCap.Clear();
@@ -694,6 +716,10 @@ namespace BoplDraft {
    if (weapon == "Invisibility" && Has(playerId, "invis_invinc")) {
     if (mult < 0.20) mult = 0.20;
    }
+   // 5. Aimed Meteor Unique: minimum cooldown of 20% of base cooldown (multiplier >= 0.20)
+   if (weapon == "Meteor" && Has(playerId, "meteor_aim")) {
+    if (mult < 0.20) mult = 0.20;
+   }
    return Math.Max(0.0, mult);
   }
 
@@ -797,20 +823,21 @@ namespace BoplDraft {
   }
 
   static void TickSpawnInvulnerability(Fix dt) {
-   if (RoundSpawnInvulnTimers.Count == 0) return;
-   var keys = RoundSpawnInvulnTimers.Keys.OrderBy(k => k).ToList();
    var expired = new HashSet<int>();
-   for (int i = 0; i < keys.Count; i++) {
-    int pid = keys[i];
-    Fix rem = RoundSpawnInvulnTimers[pid] - GameTime.FixedDeltaTime(pid, dt);
-    if (rem <= Fix.Zero) {
-     RoundSpawnInvulnTimers.Remove(pid);
-     expired.Add(pid);
-    } else {
-     RoundSpawnInvulnTimers[pid] = rem;
+   if (RoundSpawnInvulnTimers.Count > 0) {
+    var keys = RoundSpawnInvulnTimers.Keys.OrderBy(k => k).ToList();
+    for (int i = 0; i < keys.Count; i++) {
+     int pid = keys[i];
+     Fix rem = RoundSpawnInvulnTimers[pid] - GameTime.FixedDeltaTime(pid, dt);
+     if (rem <= Fix.Zero) {
+      RoundSpawnInvulnTimers.Remove(pid);
+      expired.Add(pid);
+     } else {
+      RoundSpawnInvulnTimers[pid] = rem;
+     }
     }
    }
-   // Sync InvulnBits.RoundSpawn onto all active PlayerCollisions (handles ability transforms too!)
+   // Always sync InvulnBits.RoundSpawn on active PlayerCollisions (clears any stale bit if timer already ended!)
    var cols = UObj.FindObjectsOfType<PlayerCollision>();
    for (int i = 0; i < cols.Length; i++) {
     var col = cols[i];
@@ -818,19 +845,25 @@ namespace BoplDraft {
     int pid = GetCollisionPlayerId(col);
     if (pid <= 0) continue;
     if (RoundSpawnInvulnTimers.ContainsKey(pid)) {
-     col.SetInvulnerable(true, InvulnBits.RoundSpawn);
-    } else if (expired.Contains(pid)) {
+     var sc = col.GetComponent<SlimeController>();
+     if (sc == null || !ActiveDecoySlimes.Contains(sc.GetInstanceID())) {
+      col.SetInvulnerable(true, InvulnBits.RoundSpawn);
+     }
+    } else {
      col.SetInvulnerable(false, InvulnBits.RoundSpawn);
     }
    }
    if (expired.Count > 0) {
-    // Also clear RoundSpawn on inactive SlimeControllers (e.g. player currently inside an ability when 2s expired)
-    var slimes = Resources.FindObjectsOfTypeAll<SlimeController>();
-    for (int i = 0; i < slimes.Length; i++) {
-     var sc = slimes[i];
-     if (sc == null || sc.IsDestroyed || !expired.Contains(sc.playerNumber)) continue;
-     var col = sc.GetPlayerCollision();
-     if (col != null && !col.IsDestroyed) col.SetInvulnerable(false, InvulnBits.RoundSpawn);
+    // CRITICAL: Also clear InvulnBits.RoundSpawn on ALL INACTIVE ability & slime PlayerCollisions in the scene!
+    // Otherwise an ability cast during the opening 2s would retain RoundSpawn invuln every time it is cast later in the round!
+    var allCols = Resources.FindObjectsOfTypeAll<PlayerCollision>();
+    for (int i = 0; i < allCols.Length; i++) {
+     var col = allCols[i];
+     if (col == null || col.IsDestroyed || !col.gameObject.scene.IsValid()) continue;
+     int pid = GetCollisionPlayerId(col);
+     if (pid <= 0 || expired.Contains(pid)) {
+      col.SetInvulnerable(false, InvulnBits.RoundSpawn);
+     }
     }
    }
   }
@@ -1155,18 +1188,28 @@ namespace BoplDraft {
    return false;
   }
 
+  static bool HasActiveRemoteMissileForPlayer(int playerId) {
+   for (int i = 0; i < RemoteMissiles.Count; i++) {
+    if (RemoteMissiles[i].Steering && RemoteMissiles[i].OwnerId == playerId) return true;
+   }
+   return false;
+  }
+
   static void TickRemoteMissiles(Fix dt) {
    if (GameTime.IsTimeStopped()) return;
    for (int i = RemoteMissiles.Count - 1; i >= 0; i--) {
     var rm = RemoteMissiles[i];
+    var p = PlayerHandler.Get() != null ? PlayerHandler.Get().GetPlayer(rm.OwnerId) : null;
     if (rm.Missile == null || rm.Missile.IsDestroyed || rm.Body == null || rm.Body.IsDestroyed || !rm.Missile.gameObject.activeInHierarchy) {
+     rm.Steering = false;
      RemoteMissiles.RemoveAt(i);
+     if (p != null && !HasActiveRemoteMissileForPlayer(rm.OwnerId)) p.InSparkShot = false;
      continue;
     }
-    var p = PlayerHandler.Get() != null ? PlayerHandler.Get().GetPlayer(rm.OwnerId) : null;
     if (p == null || !p.IsAlive) {
      rm.Steering = false;
      RemoteMissiles.RemoveAt(i);
+     if (p != null && !HasActiveRemoteMissileForPlayer(rm.OwnerId)) p.InSparkShot = false;
      continue;
     }
     // Release missile control when player lets go of the Missile ability button (with brief 6-tick launch grace)
@@ -1175,12 +1218,20 @@ namespace BoplDraft {
      rm.Steering = false;
      WeaponPerks_Projectiles.TryTriggerMirvSplit(rm.Missile, rm.Body, rm.OwnerId);
      RemoteMissiles.RemoveAt(i);
+     if (!HasActiveRemoteMissileForPlayer(rm.OwnerId)) p.InSparkShot = false;
      continue;
     }
     // Keep missile stabilized while remotely steered so Missile.UpdateSim doesn't trigger instability after 3 ticks!
     rm.Missile.Stabilize();
-    // CRITICAL FOR ONLINE LOCKSTEP: NEVER read local-only p.UsesKeyboardAndMouse or p.mouseWorldPos!
-    // p.AimVector() is synced in every InputPacket across all peers so simulation stays 100% deterministic.
+    // CRITICAL FOR BOTH LOCKSTEP & MOVING WHILE STEERING:
+    // InputUpdater.Update() computes AimVector relative to CustomAimAbilityPosition whenever InSparkShot == true,
+    // and packs that exact angle into InputPacket for all online peers!
+    // Keeping InSparkShot = true + CustomAimAbilityPosition = rm.Body.position ensures the missile ALWAYS chases
+    // your cursor even while your slime runs/jumps around, with 100% deterministic lockstep across all peers!
+    if (!p.InPlatformTransform && !p.InMachoThrow) {
+     p.InSparkShot = true;
+     p.CustomAimAbilityPosition = rm.Body.position;
+    }
     Vec2 desired = Vec2.NormalizedSafe(p.AimVector());
     if (desired != Vec2.zero) {
      Fix step = GameTime.FixedDeltaTime(rm.OwnerId, dt) * rm.TurnSpeed;

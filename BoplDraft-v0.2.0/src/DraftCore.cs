@@ -154,6 +154,8 @@ namespace BoplDraft {
     if (String.Equals(p.Id, "invis_cd", StringComparison.OrdinalIgnoreCase) && Level("invis_invinc") > 0) {
      var invDef = Catalog.Perk("invis_invinc");
      cap = invDef != null ? Math.Abs(invDef.Val(0)) : 80.0;
+    } else if (String.Equals(p.Id, "meteor_cd", StringComparison.OrdinalIgnoreCase) && Level("meteor_aim") > 0) {
+     cap = 80.0;
     }
     if (curRed >= cap - 1e-6) return false;
     // If Focused Loadout already grants >=100% global cooldown reduction, weapon cooldown perks do nothing further

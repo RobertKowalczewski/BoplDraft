@@ -380,17 +380,17 @@ namespace BoplDraft {
     }
    }
 
-   // Time Stop Gravity Freeze Unique: free 360-degree flight during Time Stop!
+   // Time Stop Gravity Freeze Unique: stick to surfaces normally while grounded (so Push/Spike/Engine work!),
+   // and grant full 360-degree zero-G air control once you jump / are in mid-air!
    if (GameTime.IsTimeStopped() && PerkRuntime.ActiveTimeStopCasters.Contains(pid) && PerkRuntime.Has(pid, "time_gravity_freeze")) {
     var p = PlayerHandler.Get().GetPlayer(pid);
-    if (p != null && __instance.body != null && __instance.playerPhysics != null) {
+    if (p != null && __instance.body != null && __instance.playerPhysics != null && !__instance.playerPhysics.IsGrounded()) {
      Vec2 move = p.InputVector();
      if (Vec2.SqrMagnitude(move) > (Fix)0.04) {
-      if (__instance.playerPhysics.IsGrounded()) __instance.playerPhysics.UnGround(true, false);
       Fix spd = __instance.playerPhysics.Speed;
       __instance.body.selfImposedVelocity = Vec2.NormalizedSafe(move) * spd;
       __instance.body.externalVelocity = Vec2.zero;
-     } else if (!__instance.playerPhysics.IsGrounded()) {
+     } else {
       __instance.body.selfImposedVelocity = Vec2.zero;
       __instance.body.externalVelocity = Vec2.zero;
      }
@@ -429,6 +429,10 @@ namespace BoplDraft {
   public static void CooldownPostfix(AbilityMonoBehaviour __instance, ref Fix __result) {
    if (!Plugin.Active || Plugin.Match == null || __instance == null) return;
    if (__result <= Fix.Zero) return;
+   // CRITICAL: Vanilla Invisibility sets Cooldown = 10000 while active, and SlimeController.invisibiltyEnded()
+   // checks exact equality `GetCooldown() == (Fix)10000L` to call OnInvisibiltyEnded() and restore real cooldown!
+   // Never scale or overwrite the 10000 sentinel value or Invisibility gets stuck on cooldown forever!
+   if (__result >= (Fix)9999L) return;
    if (Plugin.SandboxMode && Plugin.SandboxNoCooldowns) {
     __result = (Fix)0.05;
     return;

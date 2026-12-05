@@ -51,6 +51,13 @@ namespace BoplDraft {
   static readonly FieldInfo PlatInfoF = AccessTools.Field(typeof(PlatformTransform), "playerInfo");
   static readonly FieldInfo PlatBufF = AccessTools.Field(typeof(PlatformTransform), "srrBuffer");
   static readonly FieldInfo PlatSrrF = AccessTools.Field(typeof(PlatformTransform), "StickyRect");
+  static readonly FieldInfo PlatStateF = AccessTools.Field(typeof(PlatformTransform), "state");
+  static readonly FieldInfo PlatAnimF = AccessTools.Field(typeof(PlatformTransform), "spriteAnim");
+  static readonly FieldInfo PlatTimePassedF = AccessTools.Field(typeof(PlatformTransform), "timePassed");
+  static readonly FieldInfo PlatTimeExitF = AccessTools.Field(typeof(PlatformTransform), "TimeInExit");
+  static readonly FieldInfo PlatCursorTransF = AccessTools.Field(typeof(PlatformTransform), "cursorTransform");
+  static readonly FieldInfo PlatPlayerF = AccessTools.Field(typeof(PlatformTransform), "player");
+  static readonly FieldInfo PlatCursorSensF = AccessTools.Field(typeof(PlatformTransform), "cursorSensitivity");
 
   static readonly FieldInfo RevIndF = AccessTools.Field(typeof(Revive), "reviveIndicator");
   static readonly FieldInfo RevPartSpeedF = AccessTools.Field(typeof(ReviveParticle), "speed");
@@ -103,6 +110,7 @@ namespace BoplDraft {
   static readonly Dictionary<int, Fix> BasePlatArea = new Dictionary<int, Fix>();
   static readonly Dictionary<int, Fix> BasePlatMaxSz = new Dictionary<int, Fix>();
   static readonly Dictionary<int, Fix> BasePlatMaxTime = new Dictionary<int, Fix>();
+  static readonly Dictionary<int, Fix> BasePlatExitTime = new Dictionary<int, Fix>();
   static readonly Dictionary<int, Fix> BaseMetForce = new Dictionary<int, Fix>();
   static readonly Dictionary<int, Fix> BaseMetGForce = new Dictionary<int, Fix>();
   static readonly Dictionary<int, Fix> BaseMetMinHold = new Dictionary<int, Fix>();
@@ -129,7 +137,7 @@ namespace BoplDraft {
   static readonly Dictionary<int, List<SpikeAttack>> PlayerSpikeLists = new Dictionary<int, List<SpikeAttack>>();
 
   public static void ResetCaches() {
-   BaseCastTime.Clear(); BasePlatSpd.Clear(); BasePlatArea.Clear(); BasePlatMaxSz.Clear(); BasePlatMaxTime.Clear();
+   BaseCastTime.Clear(); BasePlatSpd.Clear(); BasePlatArea.Clear(); BasePlatMaxSz.Clear(); BasePlatMaxTime.Clear(); BasePlatExitTime.Clear();
    BaseMetForce.Clear(); BaseMetGForce.Clear(); BaseMetMinHold.Clear(); BaseMetDrop.Clear(); BasePushForce.Clear();
    BaseMagPickup.Clear(); BaseMagPullW.Clear(); BaseMagPullStr.Clear(); BaseMagPlayerPull.Clear();
    BaseMagProjPull.Clear(); BaseMagWallPull.Clear(); BaseMagFire.Clear(); BaseMagFireMines.Clear();
@@ -164,6 +172,7 @@ namespace BoplDraft {
 
    // Platform
    h.Patch(AccessTools.Method(typeof(PlatformTransform), "OnEnterAbility"), null, new HarmonyMethod(typeof(WeaponPerks_ArenaAndSpells), "PlatEnterPostfix"));
+   h.Patch(AccessTools.Method(typeof(PlatformTransform), "UpdateSim"), new HarmonyMethod(typeof(WeaponPerks_ArenaAndSpells), "PlatUpdatePrefix"), null);
    h.Patch(AccessTools.Method(typeof(PlatformTransform), "CreatePlatform"), null, new HarmonyMethod(typeof(WeaponPerks_ArenaAndSpells), "PlatCreatePostfix"));
    h.Patch(AccessTools.Method(typeof(ResizablePlatform), "RemovePlatform"), new HarmonyMethod(typeof(WeaponPerks_ArenaAndSpells), "PlatRemovePrefix"), null);
 
@@ -217,8 +226,13 @@ namespace BoplDraft {
       BasePlatArea[id] = pt.maxArea;
       BasePlatMaxSz[id] = pt.MaxSize;
       BasePlatMaxTime[id] = pt.maxSizeTime;
+      BasePlatExitTime[id] = PlatTimeExitF != null ? (Fix)PlatTimeExitF.GetValue(pt) : (Fix)0.25;
      }
-     pt.SizeChangeSpeed = BasePlatSpd[id] * PerkRuntime.IncreaseFix(pid, "plat_resize_speed");
+     Fix buildSpd = PerkRuntime.IncreaseFix(pid, "plat_resize_speed");
+     pt.SizeChangeSpeed = BasePlatSpd[id] * buildSpd;
+     if (PlatTimeExitF != null && buildSpd > Fix.Zero) {
+      PlatTimeExitF.SetValue(pt, Fix.Max((Fix)0.04, BasePlatExitTime[id] / buildSpd));
+     }
      pt.maxSizeTime = BasePlatMaxTime[id] * PerkRuntime.IncreaseFix(pid, "plat_duration");
      Fix maxSzMul = PerkRuntime.IncreaseFix(pid, "plat_max_size");
      pt.maxArea = BasePlatArea[id] * maxSzMul;
@@ -687,10 +701,35 @@ namespace BoplDraft {
    if (!visited.Add(other.gameObject.GetInstanceID())) return;
    var ft = SpikeFtF.GetValue(__instance) as FixTransform;
    Fix sc = ft != null ? ft.Scale : Fix.One;
+   int castId;
+   if (!PerkRuntime.SpikeCastIdBySpike.TryGetValue(sid, out castId)) castId = sid;
+
+   // Chain Spikes: when Chain Spikes are created for a new cast, remove all previous Chain Spikes owned by this player!
+   int lastChainCast;
+   bool hasLastChain = PerkRuntime.LastChainCastIdByPlayer.TryGetValue(owner, out lastChainCast);
+   List<SpikeAttack> chainList;
+   if (!PerkRuntime.ActiveChainSpikesByPlayer.TryGetValue(owner, out chainList)) {
+    chainList = new List<SpikeAttack>();
+    PerkRuntime.ActiveChainSpikesByPlayer[owner] = chainList;
+   }
+   chainList.RemoveAll(x => x == null || x.IsDestroyed);
+   if (!hasLastChain || lastChainCast != castId) {
+    for (int i = 0; i < chainList.Count; i++) {
+     if (chainList[i] != null && !chainList[i].IsDestroyed) {
+      Updater.DestroyFix(chainList[i].gameObject);
+     }
+    }
+    chainList.Clear();
+    PerkRuntime.LastChainCastIdByPlayer[owner] = castId;
+   }
+
    var spawned = PerkRuntime.SpawnSpikeOnPlatform(other, Updater.RandomFix(Fix.Zero, Fix.One), sc, owner, true);
    if (spawned != null) {
-    PerkRuntime.SpikeChainRemaining[spawned.GetInstanceID()] = chainLeft - 1;
-    PerkRuntime.SpikeVisitedPlatforms[spawned.GetInstanceID()] = new HashSet<int>(visited);
+    int spawnedId = spawned.GetInstanceID();
+    PerkRuntime.SpikeChainRemaining[spawnedId] = chainLeft - 1;
+    PerkRuntime.SpikeVisitedPlatforms[spawnedId] = new HashSet<int>(visited);
+    PerkRuntime.SpikeCastIdBySpike[spawnedId] = castId;
+    chainList.Add(spawned);
    }
    PerkRuntime.SpikeChainRemaining[sid] = chainLeft - 1;
   }
@@ -701,8 +740,10 @@ namespace BoplDraft {
    var sp = SpikeCurrentF.GetValue(__instance) as SpikeAttack;
    if (sp == null || sp.IsDestroyed) return;
    int sid = sp.GetInstanceID();
+   int castId = ++PerkRuntime.NextSpikeCastId;
    PerkRuntime.SpikeOwnerById[sid] = pid;
    PerkRuntime.SpikeAgeById[sid] = Fix.Zero;
+   PerkRuntime.SpikeCastIdBySpike[sid] = castId;
 
    // Giant Spike Common (+1 stage/tier)
    int sz = (int)Math.Round(PerkRuntime.Val(pid, "spike_size"));
@@ -884,6 +925,51 @@ namespace BoplDraft {
    if (!Plugin.Active || __instance == null) return;
    var info = (PlayerInfo)PlatInfoF.GetValue(__instance);
    ApplyStatic(__instance.gameObject, info.playerId, "Platform");
+   PerkRuntime.PlatAnimAccum[__instance.GetInstanceID()] = Fix.Zero;
+  }
+
+  // Quick Builder Common (+35%/tier): speeds up Anticipation/Enter/Exit animations, EnterScaleAnimation, AND resizing cursor speed!
+  public static void PlatUpdatePrefix(PlatformTransform __instance, Fix __0) {
+   if (!Plugin.Active || __instance == null || !__instance.gameObject.activeInHierarchy) return;
+   var info = (PlayerInfo)PlatInfoF.GetValue(__instance);
+   int pid = info.playerId;
+   if (pid <= 0 || GameTime.IsTimeStoppedFor(pid)) return;
+   Fix spdMul = PerkRuntime.IncreaseFix(pid, "plat_resize_speed");
+   if (spdMul <= Fix.One || PlatStateF == null) return;
+   int st = Convert.ToInt32(PlatStateF.GetValue(__instance));
+   Fix dt = GameTime.FixedDeltaTime(pid, __0);
+   if (st == 3 || st == 0 || st == 2) {
+    // State 3 = Anticipation, State 0 = Rotation/EnterScale, State 2 = Exit
+    var anim = PlatAnimF != null ? PlatAnimF.GetValue(__instance) as SpriteAnimator : null;
+    if (anim != null) {
+     int ptId = __instance.GetInstanceID();
+     Fix acc;
+     PerkRuntime.PlatAnimAccum.TryGetValue(ptId, out acc);
+     acc += (spdMul - Fix.One);
+     int guard = 0;
+     while (acc >= Fix.One && guard < 12) {
+      acc -= Fix.One;
+      guard++;
+      anim.UpdateAnimations();
+      int curSt = Convert.ToInt32(PlatStateF.GetValue(__instance));
+      if (curSt != st) { acc = Fix.Zero; break; }
+     }
+     PerkRuntime.PlatAnimAccum[ptId] = acc;
+    }
+    if (st == 0 && PlatTimePassedF != null) {
+     Fix curT = (Fix)PlatTimePassedF.GetValue(__instance);
+     PlatTimePassedF.SetValue(__instance, curT + dt * (spdMul - Fix.One));
+    }
+   } else if (st == 1) {
+    // State 1 = Size: boost resize cursor movement proportionally to spdMul (vanilla clamps cursor to platform bounds right after!)
+    var cTrans = PlatCursorTransF != null ? PlatCursorTransF.GetValue(__instance) as FixTransform : null;
+    var player = PlatPlayerF != null ? PlatPlayerF.GetValue(__instance) as Player : null;
+    if (cTrans != null && player != null && PlatCursorSensF != null) {
+     Fix sens = (Fix)PlatCursorSensF.GetValue(null);
+     Vec2 aim = player.AimVector();
+     cTrans.position += aim * sens * (spdMul - Fix.One) * __0;
+    }
+   }
   }
 
   public static void PlatCreatePostfix(PlatformTransform __instance) {

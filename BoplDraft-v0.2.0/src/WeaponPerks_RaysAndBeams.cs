@@ -10,6 +10,9 @@ namespace BoplDraft {
  internal static class WeaponPerks_RaysAndBeams {
   static readonly FieldInfo QuantumMaxDistF = AccessTools.Field(typeof(ShootQuantum), "maxDistance");
   static readonly FieldInfo QuantumRayPartF = AccessTools.Field(typeof(ShootQuantum), "rayParticle");
+  static readonly FieldInfo QuantumAbilityF = AccessTools.Field(typeof(ShootQuantum), "ability");
+  static readonly FieldInfo QuantumPlayerCdF = AccessTools.Field(typeof(ShootQuantum), "onPlayerHitCD");
+  static readonly MethodInfo QuantumSpawnRayM = AccessTools.Method(typeof(ShootQuantum), "spawnRayCastEffect");
 
   static readonly FieldInfo QtLifeSpanF = AccessTools.Field(typeof(QuantumTunnel), "LifeSpan");
   static readonly FieldInfo QtAgeF = AccessTools.Field(typeof(QuantumTunnel), "age");
@@ -59,6 +62,7 @@ namespace BoplDraft {
   public static void InstallPatches(Harmony h) {
    // Blink Gun
    h.Patch(AccessTools.Method(typeof(ShootQuantum), "Shoot"), new HarmonyMethod(typeof(WeaponPerks_RaysAndBeams), "BlinkShootPrefix"), new HarmonyMethod(typeof(WeaponPerks_RaysAndBeams), "BlinkShootPostfix"));
+   h.Patch(AccessTools.Method(typeof(ShootQuantum), "BlinkObject"), new HarmonyMethod(typeof(WeaponPerks_RaysAndBeams), "BlinkObjectPrefix"), null);
    h.Patch(AccessTools.Method(typeof(QuantumTunnel), "DelayedInit"), new HarmonyMethod(typeof(WeaponPerks_RaysAndBeams), "QuantumDelayedInitPrefix"), new HarmonyMethod(typeof(WeaponPerks_RaysAndBeams), "QuantumDelayedInitPostfix"));
    h.Patch(AccessTools.Method(typeof(QuantumTunnel), "Init", new Type[] { typeof(GameObject), typeof(Fix), typeof(Material), typeof(bool) }), new HarmonyMethod(typeof(WeaponPerks_RaysAndBeams), "QuantumInitPrefix"), new HarmonyMethod(typeof(WeaponPerks_RaysAndBeams), "QuantumInitPostfix"));
    h.Patch(AccessTools.Method(typeof(QuantumTunnel), "UpdateSim"), new HarmonyMethod(typeof(WeaponPerks_RaysAndBeams), "QuantumUpdatePrefix"), null);
@@ -374,6 +378,34 @@ namespace BoplDraft {
    }
   }
 
+  // Identity Theft Unique: hitting a player with Blink Gun swaps weapons & perks between shooter and target for 10s
+  // WITHOUT blinking / disappearing the target!
+  public static bool BlinkObjectPrefix(ShootQuantum __instance, RaycastInformation __0, Vec2 __1, Vec2 __2, Vec2 __3, ref bool __4, int __5, bool __6) {
+   if (!Plugin.Active || __instance == null || __5 <= 0) return true;
+   if (__0.layer != LayerMask.NameToLayer("Player") || __0.pp.fixTrans == null) return true;
+   if (!PerkRuntime.Has(__5, "blink_impersonate")) return true;
+   var victimGo = __0.pp.fixTrans.gameObject;
+   var holder = victimGo != null ? victimGo.GetComponent<IPlayerIdHolder>() : null;
+   int victimId = holder != null ? holder.GetPlayerId() : 0;
+   if (victimId <= 0 || victimId == __5) return true;
+
+   // Draw normal Blink Gun ray hit visual when not already drawn by RunMultiBounceBlink
+   if (!insideModRay && QuantumSpawnRayM != null) {
+    try {
+     QuantumSpawnRayM.Invoke(__instance, new object[] { (Vector2)__1, (Vector2)__2, (float)__0.nearDist, true, __3, false });
+    } catch { }
+   }
+   if (QuantumAbilityF != null && QuantumPlayerCdF != null) {
+    var ab = QuantumAbilityF.GetValue(__instance) as Ability;
+    if (ab != null) ab.Cooldown = (Fix)QuantumPlayerCdF.GetValue(__instance);
+   }
+   Fix swapDur = PerkRuntime.FixFromDouble(PerkRuntime.Val(__5, "blink_impersonate"));
+   if (swapDur <= Fix.Zero) swapDur = (Fix)10L;
+   StartBuildSwap(__5, victimId, swapDur, __instance.gameObject, victimGo);
+   __4 = true;
+   return false;
+  }
+
   public static void QuantumInitPrefix(QuantumTunnel __instance, GameObject __0, ref Fix __1, bool __3) {
    if (!Plugin.Active || __instance == null) return;
    int qid = __instance.GetInstanceID();
@@ -385,13 +417,6 @@ namespace BoplDraft {
    }
    if (!__3) {
     PerkRuntime.NonPlayerQuantum.Add(qid);
-   } else if (PerkRuntime.Has(pid, "blink_impersonate") && __0 != null) {
-    // Identity Theft: victim disappears for 10 seconds!
-    var holder = __0.GetComponent<IPlayerIdHolder>();
-    if (holder != null && holder.GetPlayerId() != pid) {
-     Fix impDur = PerkRuntime.FixFromDouble(PerkRuntime.Val(pid, "blink_impersonate"));
-     __1 = impDur;
-    }
    }
   }
 
@@ -404,17 +429,6 @@ namespace BoplDraft {
    // Void Vault Rare: non-player objects stay vanished until max cap (3/4/5) exceeded
    if (!__3) {
     RegisterVoidVault(__instance, pid);
-   }
-
-   // Identity Theft Unique: teleport shooter to victim, copy color + weapons + perks for 10s!
-   if (__3 && PerkRuntime.Has(pid, "blink_impersonate") && __0 != null) {
-    var holder = __0.GetComponent<IPlayerIdHolder>();
-    if (holder != null && holder.GetPlayerId() != pid) {
-     int victimId = holder.GetPlayerId();
-     var vft = __0.GetComponent<FixTransform>();
-     Vec2 targetPos = vft != null ? vft.position : Vec2.zero;
-     StartImpersonation(pid, victimId, targetPos, __1);
-    }
    }
   }
 
@@ -432,107 +446,86 @@ namespace BoplDraft {
    }
   }
 
-  public static void StartImpersonation(int shooterId, int victimId, Vec2 victimPos, Fix duration) {
+  static ImpersonationState EnsureSwapState(int playerId, Player player) {
+   ImpersonationState state;
+   if (!PerkRuntime.ActiveImpersonations.TryGetValue(playerId, out state)) {
+    state = new ImpersonationState {
+     ImpersonatorId = playerId,
+     OriginalMaterial = player.Color,
+     OriginalAbilityPrefabs = new List<GameObject>(player.Abilities),
+     OriginalAbilityIcons = new List<Sprite>(player.AbilityIcons),
+     OriginalWeaponNames = Plugin.Match != null && Plugin.Match.Builds.ContainsKey(playerId)
+      ? new List<string>(Plugin.Match.Builds[playerId].Weapons)
+      : new List<string>()
+    };
+    PerkRuntime.ActiveImpersonations[playerId] = state;
+   }
+   return state;
+  }
+
+  static void ApplyBuildToPlayer(int playerId, Player player, int sourceBuildId, List<string> weapons, GameObject keepAliveAbilityGo) {
+   if (player == null) return;
+   if (weapons != null) {
+    player.Abilities = new List<GameObject>();
+    player.AbilityIcons = new List<Sprite>();
+    for (int w = 0; w < weapons.Count && w < 3; w++) {
+     NamedSprite ns;
+     if (Plugin.Native.TryGetValue(weapons[w], out ns) && ns.associatedGameObject != null) {
+      player.Abilities.Add(ns.associatedGameObject);
+      player.AbilityIcons.Add(ns.sprite);
+     }
+    }
+   }
+   var allSlimes = Resources.FindObjectsOfTypeAll<SlimeController>();
+   var processed = new HashSet<int>();
+   for (int i = 0; i < allSlimes.Length; i++) {
+    var sc = allSlimes[i];
+    if (sc == null || sc.IsDestroyed || !sc.gameObject.scene.IsValid() || sc.playerNumber != playerId) continue;
+    if (!processed.Add(sc.GetInstanceID())) continue;
+    ApplyImpersonatedLoadoutToSlime(sc, playerId, null, weapons, keepAliveAbilityGo);
+   }
+   if (keepAliveAbilityGo != null) {
+    var ab = keepAliveAbilityGo.GetComponent<Ability>();
+    var activeSlime = ab != null ? ab.GetSlimeController() : null;
+    if (activeSlime != null && !activeSlime.IsDestroyed && activeSlime.playerNumber == playerId && processed.Add(activeSlime.GetInstanceID())) {
+     ApplyImpersonatedLoadoutToSlime(activeSlime, playerId, null, weapons, keepAliveAbilityGo);
+    }
+   }
+  }
+
+  public static void StartBuildSwap(int shooterId, int victimId, Fix duration, GameObject shooterActiveGo, GameObject victimHitGo) {
    try {
     var ph = PlayerHandler.Get();
     var shooter = ph != null ? ph.GetPlayer(shooterId) : null;
     var victim = ph != null ? ph.GetPlayer(victimId) : null;
     if (shooter == null || victim == null) return;
 
-    // Support chaining (Q10): if victim is currently impersonating someone else, copy their current impersonated identity!
-    int effectiveTargetBuildId = PerkRuntime.EffectiveOwnerId(victimId);
-    Material copyMat = victim.Color;
+    // Capture current effective builds BEFORE swapping so chained swaps work cleanly!
+    int effShooterBuildId = PerkRuntime.EffectiveOwnerId(shooterId);
+    int effVictimBuildId = PerkRuntime.EffectiveOwnerId(victimId);
+    var curShooterBuild = PerkRuntime.EffectiveBuild(shooterId);
+    var curVictimBuild = PerkRuntime.EffectiveBuild(victimId);
+    List<string> weaponsForShooter = curVictimBuild != null ? new List<string>(curVictimBuild.Weapons) : new List<string>();
+    List<string> weaponsForVictim = curShooterBuild != null ? new List<string>(curShooterBuild.Weapons) : new List<string>();
 
-    ImpersonationState state;
-    if (!PerkRuntime.ActiveImpersonations.TryGetValue(shooterId, out state)) {
-     state = new ImpersonationState {
-      ImpersonatorId = shooterId,
-      OriginalMaterial = shooter.Color,
-      OriginalAbilityPrefabs = new List<GameObject>(shooter.Abilities),
-      OriginalAbilityIcons = new List<Sprite>(shooter.AbilityIcons),
-      OriginalWeaponNames = Plugin.Match != null && Plugin.Match.Builds.ContainsKey(shooterId)
-       ? new List<string>(Plugin.Match.Builds[shooterId].Weapons)
-       : new List<string>()
-     };
-     PerkRuntime.ActiveImpersonations[shooterId] = state;
-    }
-    state.TargetBuildId = effectiveTargetBuildId;
-    state.TimeRemaining = duration;
+    var shooterState = EnsureSwapState(shooterId, shooter);
+    var victimState = EnsureSwapState(victimId, victim);
+    shooterState.TargetBuildId = effVictimBuildId;
+    shooterState.TimeRemaining = duration;
+    victimState.TargetBuildId = effShooterBuildId;
+    victimState.TimeRemaining = duration;
 
-    // Swap shooter's color, position, & weapons!
-    // CRITICAL: While firing Blink Gun, the shooter's SlimeController is inactive (inside ShootQuantum Ability),
-    // so we MUST teleport the active ShootQuantum PlayerBody AND find inactive SlimeControllers via FindObjectsOfTypeAll!
-    shooter.Color = copyMat;
-    var victimBuild = PerkRuntime.EffectiveBuild(victimId);
-    List<string> targetWeapons = victimBuild != null ? new List<string>(victimBuild.Weapons) : null;
-    if (targetWeapons != null) {
-     shooter.Abilities = new List<GameObject>();
-     shooter.AbilityIcons = new List<Sprite>();
-     for (int w = 0; w < targetWeapons.Count && w < 3; w++) {
-      NamedSprite ns;
-      if (Plugin.Native.TryGetValue(targetWeapons[w], out ns) && ns.associatedGameObject != null) {
-       shooter.Abilities.Add(ns.associatedGameObject);
-       shooter.AbilityIcons.Add(ns.sprite);
-      }
-     }
-    }
-
-    GameObject activeShooterGo = null;
-    SlimeController activeSlime = null;
-    if (currentQuantumShooter != null) {
-     activeShooterGo = currentQuantumShooter.gameObject;
-     var ab = activeShooterGo.GetComponent<Ability>();
-     if (ab != null) activeSlime = ab.GetSlimeController();
-     if (victimPos != Vec2.zero) {
-      var abPhy = activeShooterGo.GetComponent<PlayerPhysics>();
-      var abBody = activeShooterGo.GetComponent<PlayerBody>();
-      if (abPhy != null && abPhy.IsGrounded()) abPhy.UnGround(true, false);
-      if (abBody != null) {
-       abBody.position = victimPos;
-       abBody.selfImposedVelocity = Vec2.zero;
-       abBody.externalVelocity = Vec2.zero;
-       if (abBody.fixtrans != null) abBody.fixtrans.position = victimPos;
-      }
-     }
-     var abSr = activeShooterGo.GetComponent<SpriteRenderer>();
-     if (abSr != null && copyMat != null) abSr.material = copyMat;
-    }
-
-    var allSlimes = Resources.FindObjectsOfTypeAll<SlimeController>();
-    var processed = new HashSet<int>();
-    for (int i = 0; i < allSlimes.Length; i++) {
-     var sc = allSlimes[i];
-     if (sc == null || sc.IsDestroyed || !sc.gameObject.scene.IsValid() || sc.playerNumber != shooterId) continue;
-     if (!processed.Add(sc.GetInstanceID())) continue;
-     if (victimPos != Vec2.zero) {
-      if (sc.playerPhysics != null && sc.playerPhysics.IsGrounded()) sc.playerPhysics.UnGround(true, false);
-      if (sc.body != null) {
-       sc.body.position = victimPos;
-       sc.body.selfImposedVelocity = Vec2.zero;
-       sc.body.externalVelocity = Vec2.zero;
-       if (sc.body.fixtrans != null) sc.body.fixtrans.position = victimPos;
-      }
-     }
-     ApplyImpersonatedLoadoutToSlime(sc, shooterId, copyMat, targetWeapons, activeShooterGo);
-    }
-    if (activeSlime != null && !activeSlime.IsDestroyed && processed.Add(activeSlime.GetInstanceID())) {
-     if (victimPos != Vec2.zero && activeSlime.body != null) {
-      if (activeSlime.playerPhysics != null && activeSlime.playerPhysics.IsGrounded()) activeSlime.playerPhysics.UnGround(true, false);
-      activeSlime.body.position = victimPos;
-      activeSlime.body.selfImposedVelocity = Vec2.zero;
-      activeSlime.body.externalVelocity = Vec2.zero;
-     }
-     ApplyImpersonatedLoadoutToSlime(activeSlime, shooterId, copyMat, targetWeapons, activeShooterGo);
-    }
-   } catch (Exception e) { Plugin.Diagnostic("StartImpersonation error: " + e.Message); }
+    ApplyBuildToPlayer(shooterId, shooter, effVictimBuildId, weaponsForShooter, shooterActiveGo);
+    GameObject victimKeepAlive = (victimHitGo != null && victimHitGo.GetComponent<AbilityMonoBehaviour>() != null) ? victimHitGo : null;
+    ApplyBuildToPlayer(victimId, victim, effShooterBuildId, weaponsForVictim, victimKeepAlive);
+   } catch (Exception e) { Plugin.Diagnostic("StartBuildSwap error: " + e.Message); }
   }
 
   public static void ApplyImpersonationVisualToClone(SlimeController clone, int pid) {
    ImpersonationState state;
    if (!PerkRuntime.ActiveImpersonations.TryGetValue(pid, out state)) return;
    var targetBuild = Plugin.Match != null && Plugin.Match.Builds.ContainsKey(state.TargetBuildId) ? Plugin.Match.Builds[state.TargetBuildId] : null;
-   var p = PlayerHandler.Get().GetPlayer(pid);
-   if (p != null) ApplyImpersonatedLoadoutToSlime(clone, pid, p.Color, targetBuild != null ? targetBuild.Weapons : null, null);
+   ApplyImpersonatedLoadoutToSlime(clone, pid, null, targetBuild != null ? targetBuild.Weapons : null, null);
   }
 
   static void ApplyImpersonatedLoadoutToSlime(SlimeController sc, int pid, Material mat, List<string> weaponNames, GameObject keepAliveAbilityGo) {
@@ -565,6 +558,7 @@ namespace BoplDraft {
     sc.abilities.Add(amb);
     if (sc.AbilityReadyIndicators != null && i < sc.AbilityReadyIndicators.Length && sc.AbilityReadyIndicators[i] != null) {
      sc.AbilityReadyIndicators[i].SetSprite(ns.sprite);
+     sc.AbilityReadyIndicators[i].SetCooldownProgress(1f);
      sc.AbilityReadyIndicators[i].gameObject.SetActive(sc.gameObject.activeInHierarchy);
     }
     PerkRuntime.RegisterAbilityBinding(go, pid, weaponNames[i]);

@@ -272,7 +272,7 @@ namespace BoplDraft {
    U("blink_edge_bounce", "Screen Ricochet", "Blink Gun", "Bounces off screen edges and water up to 10 times", 10, "count", null);
    U("blink_autoaim", "Seeking Reflection", "Blink Gun", "Reflected rays aim toward nearest enemy even if obstructed");
    R("blink_permanent", "Void Vault", "Blink Gun", "Non-player objects stay vanished until cap is exceeded", 3, 4, 5, "count");
-   U("blink_impersonate", "Identity Theft", "Blink Gun", "Hit player blinks 10s; you teleport there copying color, weapons & perks", 10, "s", null);
+   U("blink_impersonate", "Identity Theft", "Blink Gun", "Hitting a player swaps weapons & perks with them for 10s (no blink)", 10, "s", null);
 
    // ==================== 6. GUST (6) ====================
    C("gust_cd", "Gust Cooldown", "Gust", "Lower Gust cooldown", -20, "%");
@@ -393,7 +393,7 @@ namespace BoplDraft {
    C("meteor_cd", "Meteor Cooldown", "Meteor", "Lower Meteor cooldown", -20, "%");
    C("meteor_aoe", "Crater Radius", "Meteor", "Meteor area of effect", 20, "%");
    U("meteor_spike", "Tectonic Spike", "Meteor", "Spawns a Spike on opposite side of platform (scales with charge)");
-   U("meteor_aim", "Aimed Meteor", "Meteor", "Aim Meteor smash toward cursor instead of straight down");
+   U("meteor_aim", "Aimed Meteor", "Meteor", "Aim Meteor smash toward cursor instead of straight down (min 20% CD)");
    C("meteor_charge", "Faster Charge", "Meteor", "Meteor charge speed", 40, "%");
    R("meteor_crush", "Crushing Impact", "Meteor", "Platform knockback in smash direction", 30, 60, 90, "%");
 
