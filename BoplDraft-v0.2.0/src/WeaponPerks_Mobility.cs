@@ -51,6 +51,7 @@ namespace BoplDraft {
   static readonly FieldInfo RaRopeF = AccessTools.Field(typeof(RopeAttachment), "ropeBody");
 
   static readonly FieldInfo TrailSlimeF = AccessTools.Field(typeof(SlimeTrailHandler), "slimeController");
+  static readonly FieldInfo TrailBlobsF = AccessTools.Field(typeof(SlimeTrailHandler), "slimeTrailBlobs");
   static readonly FieldInfo BoundsFixTransF = AccessTools.Field(typeof(DestroyIfOutsideSceneBounds), "fixTrans");
 
   static readonly Dictionary<int, Fix> BaseDashLen = new Dictionary<int, Fix>();
@@ -104,6 +105,7 @@ namespace BoplDraft {
 
    // Invisibility
    h.Patch(AccessTools.Method(typeof(Invisibility), "CastInvisibility"), null, new HarmonyMethod(typeof(WeaponPerks_Mobility), "InvisCastPostfix"));
+   h.Patch(AccessTools.Method(typeof(Invisibility), "SetAlphaBasedOnPlayerInvisibiltyTime"), new HarmonyMethod(typeof(WeaponPerks_Mobility), "InvisSetAlphaPrefix"), null);
    h.Patch(AccessTools.Method(typeof(Player), "UpdatePlayer"), new HarmonyMethod(typeof(WeaponPerks_Mobility), "InvisUpdatePlayerPrefix"), null);
    h.Patch(AccessTools.Method(typeof(SlimeTrailHandler), "Update"), new HarmonyMethod(typeof(WeaponPerks_Mobility), "SlimeTrailPrefix"), null);
 
@@ -845,7 +847,20 @@ namespace BoplDraft {
     }
    }
 
-   // Decoy Clone Unique: leaves a 3s hologram clone w/ abilities (cannot use them) that pops into smoke when hit
+   // Clean Escape Unique: immediately hide any active goop trail blobs on cast!
+   if (PerkRuntime.Has(pid, "invis_no_trail")) {
+    var trails = UObj.FindObjectsOfType<SlimeTrailHandler>();
+    for (int i = 0; i < trails.Length; i++) {
+     var th = trails[i];
+     if (th == null) continue;
+     var tsc = TrailSlimeF != null ? TrailSlimeF.GetValue(th) as SlimeController : null;
+     if (tsc != null && tsc.playerNumber == pid && !PerkRuntime.ActiveDecoySlimes.Contains(tsc.GetInstanceID())) {
+      HideTrailBlobs(th);
+     }
+    }
+   }
+
+   // Decoy Clone Unique: leaves a 3s hologram clone w/ abilities (cannot use them) that stays 100% VISIBLE and pops into smoke when hit!
    if (PerkRuntime.Has(pid, "invis_decoy")) {
     var slimes = UObj.FindObjectsOfType<SlimeController>();
     var player = PlayerHandler.Get().GetPlayer(pid);
@@ -859,6 +874,15 @@ namespace BoplDraft {
       if (decoy != null) {
        decoy.isAbilitylessClone = true;
        PerkRuntime.ActiveDecoySlimes.Add(decoy.GetInstanceID());
+       var rens = decoy.GetComponentsInChildren<SpriteRenderer>(true);
+       for (int r = 0; r < rens.Length; r++) {
+        if (rens[r] != null) {
+         PerkRuntime.ActiveDecoyRenderers.Add(rens[r].GetInstanceID());
+         Color c = rens[r].color;
+         c.a = 1f;
+         rens[r].color = c;
+        }
+       }
        decoy.ReSpawn(sc.GetPos());
        decoy.Spawn();
        Fix dur = PerkRuntime.FixFromDouble(PerkRuntime.Val(pid, "invis_decoy"));
@@ -867,6 +891,27 @@ namespace BoplDraft {
      }
      break;
     }
+   }
+  }
+
+  // Keep Decoy Clone completely visible (alpha = 1) even while its owner Player.isInvisible == true!
+  public static bool InvisSetAlphaPrefix(Player __0, SpriteRenderer __1) {
+   if (!Plugin.Active || __1 == null) return true;
+   if (PerkRuntime.ActiveDecoyRenderers.Contains(__1.GetInstanceID())) {
+    Color c = __1.color;
+    c.a = 1f;
+    __1.color = c;
+    return false;
+   }
+   return true;
+  }
+
+  static void HideTrailBlobs(SlimeTrailHandler th) {
+   if (th == null || TrailBlobsF == null) return;
+   var blobs = TrailBlobsF.GetValue(th) as List<GameObject>;
+   if (blobs == null) return;
+   for (int i = 0; i < blobs.Count; i++) {
+    if (blobs[i] != null && blobs[i].activeSelf) blobs[i].SetActive(false);
    }
   }
 
@@ -897,7 +942,9 @@ namespace BoplDraft {
    if (!Plugin.Active || __instance == null) return true;
    var sc = TrailSlimeF != null ? TrailSlimeF.GetValue(__instance) as SlimeController : null;
    if (sc == null) return true;
+   if (PerkRuntime.ActiveDecoySlimes.Contains(sc.GetInstanceID())) return true;
    if (PerkRuntime.IsPlayerInvisible(sc.playerNumber) && PerkRuntime.Has(sc.playerNumber, "invis_no_trail")) {
+    HideTrailBlobs(__instance);
     return false;
    }
    return true;

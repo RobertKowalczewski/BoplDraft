@@ -64,7 +64,11 @@ namespace BoplDraft {
   static readonly FieldInfo MetPhyF = AccessTools.Field(typeof(MeteorSmash), "physics");
   static readonly FieldInfo MetAbilityF = AccessTools.Field(typeof(MeteorSmash), "ability");
   static readonly FieldInfo MetStateF = AccessTools.Field(typeof(MeteorSmash), "state");
+  static readonly FieldInfo MetAnimatorF = AccessTools.Field(typeof(MeteorSmash), "animator");
   static readonly FieldInfo MetDashUpdF = AccessTools.Field(typeof(MeteorSmash), "updatesPassedInDash");
+  static readonly FieldInfo QsSpellF = AccessTools.Field(typeof(QuickSpell), "spell");
+  static readonly FieldInfo QsInfoF = AccessTools.Field(typeof(QuickSpell), "playerInfo");
+  static readonly FieldInfo QsPartOnCastF = AccessTools.Field(typeof(QuickSpell), "ParticleOnCast");
   static readonly FieldInfo MetSpriteF = AccessTools.Field(typeof(MeteorSmash), "spriteRen");
   static readonly FieldInfo MetHitsF = AccessTools.Field(typeof(MeteorSmash), "raycastHits");
   static readonly FieldInfo MetFtF = AccessTools.Field(typeof(MeteorSmash), "fixTrans");
@@ -145,6 +149,7 @@ namespace BoplDraft {
    h.Patch(AccessTools.Method(typeof(Shockwave), "SetPlayerId"), null, new HarmonyMethod(typeof(WeaponPerks_ArenaAndSpells), "GustOwnedPostfix"));
    h.Patch(AccessTools.Method(typeof(Shockwave), "ActivateShockWave"), new HarmonyMethod(typeof(WeaponPerks_ArenaAndSpells), "GustActivatePrefix"), null);
    h.Patch(AccessTools.Method(typeof(Shockwave), "UpdateHitObjects"), new HarmonyMethod(typeof(WeaponPerks_ArenaAndSpells), "GustUpdateHitObjectsPrefix"), null);
+   h.Patch(AccessTools.Method(typeof(QuickSpell), "Cast"), null, new HarmonyMethod(typeof(WeaponPerks_ArenaAndSpells), "QuickSpellCastPostfix"));
 
    // Spike
    h.Patch(AccessTools.Method(typeof(Spike), "CastSpike"), new HarmonyMethod(typeof(WeaponPerks_ArenaAndSpells), "SpikeCastPrefix"), new HarmonyMethod(typeof(WeaponPerks_ArenaAndSpells), "SpikeCastPostfix"));
@@ -175,6 +180,7 @@ namespace BoplDraft {
 
    // Meteor
    h.Patch(AccessTools.Method(typeof(MeteorSmash), "OnEnterAbility"), null, new HarmonyMethod(typeof(WeaponPerks_ArenaAndSpells), "MeteorEnterPostfix"));
+   h.Patch(AccessTools.Method(typeof(MeteorSmash), "UpdateSim"), new HarmonyMethod(typeof(WeaponPerks_ArenaAndSpells), "MeteorUpdatePrefix"), null);
    h.Patch(AccessTools.Method(typeof(MeteorSmash), "Dash"), new HarmonyMethod(typeof(WeaponPerks_ArenaAndSpells), "MeteorDashPrefix"), null);
    h.Patch(AccessTools.Method(typeof(MeteorSmash), "ExitAbilityGrounded"), new HarmonyMethod(typeof(WeaponPerks_ArenaAndSpells), "MeteorLandPrefix"), null);
 
@@ -238,11 +244,9 @@ namespace BoplDraft {
      }
      ms.playerPushForce = BaseMetForce[id] * PerkRuntime.IncreaseFix(pid, "meteor_knockback");
      ms.groundForce = BaseMetGForce[id] * PerkRuntime.IncreaseFix(pid, "meteor_crush");
-     Fix chMul = PerkRuntime.IncreaseFix(pid, "meteor_charge");
-     if (chMul > Fix.Zero) {
-      ms.minHoldTime = BaseMetMinHold[id] / chMul;
-      ms.timeBeforeDrop = BaseMetDrop[id] / chMul;
-     }
+     // Keep minHoldTime & timeBeforeDrop at base values; MeteorUpdatePrefix accelerates startup animations & timePassed by chMul so full knockback is preserved!
+     ms.minHoldTime = BaseMetMinHold[id];
+     ms.timeBeforeDrop = BaseMetDrop[id];
     }
    } else if (wep == "Engine") {
     var ab = go.GetComponent<AbilityMonoBehaviour>();
@@ -453,7 +457,14 @@ namespace BoplDraft {
    __instance.defaultForce *= forceMul;
    __instance.platformForce *= forceMul;
    __instance.radius *= rangeMul;
-   __instance.SetScale(rangeMul);
+   PerkRuntime.GustRangeMulById[__instance.GetInstanceID()] = rangeMul;
+   // Ensure CircleCastAll buffer is large enough so roundedRects (terrain, checked last!) are never truncated on wide gusts!
+   if (SwHitsF != null) {
+    var existingHits = SwHitsF.GetValue(__instance) as PhysicsParent[];
+    if (existingHits == null || existingHits.Length < 128) {
+     SwHitsF.SetValue(__instance, new PhysicsParent[128]);
+    }
+   }
 
    // Capture aiming direction at cast time for Directed Gale / Vacuum Gust
    var player = PlayerHandler.Get().GetPlayer(__0);
@@ -472,6 +483,22 @@ namespace BoplDraft {
      Vec2 pos = center + new Vec2(ang) * (__instance.radius * (Fix)0.55);
      PerkRuntime.SpawnSmokeCloud(pos, (Fix)0.85, __0);
     }
+   }
+  }
+
+  // Scale Gust visual wind particle to match Wide Gust expanded radius!
+  public static void QuickSpellCastPostfix(QuickSpell __instance) {
+   if (!Plugin.Active || __instance == null || QsSpellF == null || QsInfoF == null || QsPartOnCastF == null) return;
+   var spellPrefab = QsSpellF.GetValue(__instance) as GameObject;
+   if (spellPrefab == null) return;
+   var sw = spellPrefab.GetComponent<Shockwave>();
+   if (sw == null || !sw.isGustAbility) return;
+   var info = (PlayerInfo)QsInfoF.GetValue(__instance);
+   if (info.playerId <= 0) return;
+   Fix rangeMul = PerkRuntime.IncreaseFix(info.playerId, "gust_range");
+   if (rangeMul > Fix.One) {
+    var ps = QsPartOnCastF.GetValue(__instance) as ParticleSystem;
+    if (ps != null) ps.transform.localScale *= (float)rangeMul;
    }
   }
 
@@ -564,7 +591,9 @@ namespace BoplDraft {
    if (pid <= 0) return true;
    bool aimDir = PerkRuntime.Has(pid, "gust_aim_dir");
    bool pull = PerkRuntime.Has(pid, "gust_pull");
-   if (!aimDir && !pull) return true;
+   Fix rangeMul;
+   if (!PerkRuntime.GustRangeMulById.TryGetValue(__instance.GetInstanceID(), out rangeMul)) rangeMul = Fix.One;
+   if (!aimDir && !pull && rangeMul <= Fix.One) return true;
    Vec2 aim;
    if (!PerkRuntime.GustAimDir.TryGetValue(__instance.GetInstanceID(), out aim) || aim == Vec2.zero) aim = Vec2.right;
    ApplyCustomGustToObjects(__instance, __0, aim, aimDir, pull);
@@ -586,6 +615,9 @@ namespace BoplDraft {
     return;
    }
    Fix scale = SwScaleF != null ? (Fix)SwScaleF.GetValue(sw) : Fix.One;
+   Fix rangeMul;
+   if (!PerkRuntime.GustRangeMulById.TryGetValue(sw.GetInstanceID(), out rangeMul) || rangeMul < Fix.One) rangeMul = Fix.One;
+   Fix invRangeSq = Fix.One / (rangeMul * rangeMul);
    int hitCount = (int)SwHitCountF.GetValue(sw);
    int affectorLayer = LayerMask.NameToLayer("RigidBodyAffector");
 
@@ -600,13 +632,14 @@ namespace BoplDraft {
     if (srr != null) {
      applyPos = srr.GetClosestPoint(ft.position);
      Vec2 radial = -srr.currentNormal(applyPos);
-     Fix falloff = Fix.Max(Vec2.SqrMagnitude(ft.position - applyPos) / (Fix)10L, (Fix)1.5);
+     // Scale falloff distance by 1/rangeMul so terrain across the full Wide Gust radius gets strong push (not crushed by 1/r^2)!
+     Fix falloff = Fix.Max(Vec2.SqrMagnitude(ft.position - applyPos) * invRangeSq / (Fix)10L, (Fix)1.5);
      forceMag = (!srr.CompareTag("boulder")) ? (sw.platformForce / falloff) : (sw.defaultForce / falloff);
      pushDir = aimDir ? aim : radial;
     } else {
      applyPos = hits[i].fixTrans.position;
      Vec2 radial = applyPos - ft.position;
-     Fix falloff = Fix.Max(Vec2.SqrMagnitude(radial) / (Fix)10L, (Fix)1.5);
+     Fix falloff = Fix.Max(Vec2.SqrMagnitude(radial) * invRangeSq / (Fix)10L, (Fix)1.5);
      forceMag = sw.defaultForce / falloff;
      pushDir = aimDir ? aim : Vec2.NormalizedSafe(radial);
     }
@@ -1126,6 +1159,42 @@ namespace BoplDraft {
    if (!Plugin.Active || __instance == null) return;
    var info = (PlayerInfo)MetInfoF.GetValue(__instance);
    ApplyStatic(__instance.gameObject, info.playerId, "Meteor");
+   PerkRuntime.MeteorChargeAccum[__instance.GetInstanceID()] = Fix.Zero;
+  }
+
+  // Faster Charge Common (+40%/tier): speeds up BOTH startup animations (gEnter / air jump) AND hold charge accumulation!
+  public static void MeteorUpdatePrefix(MeteorSmash __instance, Fix __0) {
+   if (!Plugin.Active || __instance == null || !__instance.gameObject.activeInHierarchy) return;
+   var info = (PlayerInfo)MetInfoF.GetValue(__instance);
+   int pid = info.playerId;
+   if (pid <= 0 || GameTime.IsTimeStoppedFor(pid)) return;
+   Fix chMul = PerkRuntime.IncreaseFix(pid, "meteor_charge");
+   if (chMul <= Fix.One || MetStateF == null) return;
+   int st = Convert.ToInt32(MetStateF.GetValue(__instance));
+   if (st == 0 || st == 1) {
+    // Windup ("gEnter") and Jump ("air") phases are driven by SpriteAnimator callbacks!
+    var anim = MetAnimatorF != null ? MetAnimatorF.GetValue(__instance) as SpriteAnimator : null;
+    if (anim != null) {
+     int mid = __instance.GetInstanceID();
+     Fix acc;
+     PerkRuntime.MeteorChargeAccum.TryGetValue(mid, out acc);
+     acc += (chMul - Fix.One);
+     int guard = 0;
+     while (acc >= Fix.One && guard < 12) {
+      acc -= Fix.One;
+      guard++;
+      anim.UpdateAnimations();
+      int curSt = Convert.ToInt32(MetStateF.GetValue(__instance));
+      if (curSt != 0 && curSt != 1) { acc = Fix.Zero; break; }
+     }
+     PerkRuntime.MeteorChargeAccum[mid] = acc;
+    }
+   } else if (st == 2) {
+    // Hold/Charge phase: advance timePassed by extra (chMul - 1) * dt so minHoldTime, timeBeforeDrop, and maxHoldTime all fill chMul times faster!
+    Fix dt = GameTime.FixedDeltaTime(pid, __0);
+    Fix curT = (Fix)MetTimePassedF.GetValue(__instance);
+    MetTimePassedF.SetValue(__instance, curT + dt * (chMul - Fix.One));
+   }
   }
 
   // Aimed Meteor Unique: aim smash toward cursor instead of straight downwards!
@@ -1250,15 +1319,31 @@ namespace BoplDraft {
    }
 
    if (!resolved) {
-    // Nothing solid along aimed direction (e.g. aiming up/sideways into open air): rocket forward along aim!
-    Vec2 dest = startPos + aim * (Fix)13L;
-    if (dest.y < SceneBounds.WaterHeight) dest.y = SceneBounds.WaterHeight;
-    SpawnAimedMeteorSmear(__instance, ab, ft, sr, info.playerId, startPos, dest, aim);
-    body.position = dest;
-    __instance.transform.position = (Vector3)dest;
-    body.selfImposedVelocity = aim * (Fix)28L;
+    // Nothing solid along aimed direction (e.g. aiming into open sky or sideways off-map):
+    // Perform a TRUE full-range Meteor all the way past the blast zone, even if it kills the player!
+    Fix bestT = (Fix)120L;
+    if (aim.x > (Fix)0.001) {
+     Fix tx = (SceneBounds.BlastZone_XMax - startPos.x) / aim.x;
+     if (tx > Fix.Zero && tx < bestT) bestT = tx;
+    } else if (aim.x < (Fix)(-0.001)) {
+     Fix tx = (SceneBounds.BlastZone_XMin - startPos.x) / aim.x;
+     if (tx > Fix.Zero && tx < bestT) bestT = tx;
+    }
+    if (aim.y > (Fix)0.001) {
+     Fix ty = (SceneBounds.BlastZone_YMax - startPos.y) / aim.y;
+     if (ty > Fix.Zero && ty < bestT) bestT = ty;
+    } else if (aim.y < (Fix)(-0.001)) {
+     Fix ty = (SceneBounds.WaterHeight - startPos.y) / aim.y;
+     if (ty > Fix.Zero && ty < bestT) bestT = ty;
+    }
+    Vec2 edgePos = startPos + aim * bestT;
+    Vec2 finalPos = startPos + aim * (bestT + (Fix)12L);
+    SpawnAimedMeteorSmear(__instance, ab, ft, sr, info.playerId, startPos, edgePos, aim);
+    body.position = finalPos;
+    __instance.transform.position = (Vector3)finalPos;
+    body.selfImposedVelocity = Vec2.zero;
     body.externalVelocity = Vec2.zero;
-    AudioManager.Get().Play("dash");
+    AudioManager.Get().Play("meteor_dash");
     if (MetExitNoGroundM != null) MetExitNoGroundM.Invoke(__instance, null);
    }
    return false;

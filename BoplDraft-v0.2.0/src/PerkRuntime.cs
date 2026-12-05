@@ -8,12 +8,13 @@ using UnityEngine;
 using UObj = UnityEngine.Object;
 
 namespace BoplDraft {
- // Bit indices for PlayerCollision.SetInvulnerable (vanilla uses low bits 0..5)
+ // Bitmask flags for PlayerCollision.SetInvulnerable(bool, uint) (vanilla uses low bits 1, 2, 4, 8, etc.)
  internal static class InvulnBits {
-  public const byte Dash = 10;
-  public const byte Roll = 11;
-  public const byte Invisibility = 12;
-  public const byte Push = 13;
+  public const uint Dash = 1u << 10;
+  public const uint Roll = 1u << 11;
+  public const uint Invisibility = 1u << 12;
+  public const uint Push = 1u << 13;
+  public const uint RoundSpawn = 1u << 14;
  }
 
  internal sealed class ImpersonationState {
@@ -108,6 +109,10 @@ namespace BoplDraft {
   public static readonly Dictionary<int, Fix> DashSecondWindow = new Dictionary<int, Fix>();
   public static readonly Dictionary<int, int> DashNeedsButtonRelease = new Dictionary<int, int>();
   public static readonly Dictionary<int, Fix> BeamChargeAccum = new Dictionary<int, Fix>();
+  public static readonly Dictionary<int, Fix> MeteorChargeAccum = new Dictionary<int, Fix>();
+  public static readonly Dictionary<int, Fix> GustRangeMulById = new Dictionary<int, Fix>();
+  public static readonly Dictionary<int, Fix> RoundSpawnInvulnTimers = new Dictionary<int, Fix>();
+  public static readonly HashSet<int> ActiveDecoyRenderers = new HashSet<int>();
   public static readonly Dictionary<int, int> MissileOwnerSafeUntilTick = new Dictionary<int, int>();
   public static readonly Dictionary<int, int> ChaosShrapnelSafeUntilTick = new Dictionary<int, int>();
   public static readonly Dictionary<int, Fix> MissilePhaseOrigInvMass = new Dictionary<int, Fix>();
@@ -296,6 +301,10 @@ namespace BoplDraft {
    DashSecondWindow.Clear();
    DashNeedsButtonRelease.Clear();
    BeamChargeAccum.Clear();
+   MeteorChargeAccum.Clear();
+   GustRangeMulById.Clear();
+   RoundSpawnInvulnTimers.Clear();
+   ActiveDecoyRenderers.Clear();
    MissileOwnerSafeUntilTick.Clear();
    ChaosShrapnelSafeUntilTick.Clear();
    MissilePhaseOrigInvMass.Clear();
@@ -749,11 +758,22 @@ namespace BoplDraft {
    }
   }
 
-  public static void SetCustomInvulnerable(PlayerCollision col, byte bit, bool on) {
+  public static void SetCustomInvulnerable(PlayerCollision col, uint mask, bool on) {
    if (col == null || col.IsDestroyed) return;
-   col.SetInvulnerable(on, bit);
-   if (on) CustomInvulnSlimeIds.Add(col.GetInstanceID());
-   else if (!col.IsInvulnerable) CustomInvulnSlimeIds.Remove(col.GetInstanceID());
+   col.SetInvulnerable(on, mask);
+   if (mask != InvulnBits.RoundSpawn) {
+    if (on) CustomInvulnSlimeIds.Add(col.GetInstanceID());
+    else if (!col.IsInvulnerable) CustomInvulnSlimeIds.Remove(col.GetInstanceID());
+   }
+  }
+
+  public static readonly FieldInfo PlayerColIdHolderField = AccessTools.Field(typeof(PlayerCollision), "playerIdHolder");
+  public static readonly FieldInfo PlayerColBodyField = AccessTools.Field(typeof(PlayerCollision), "body");
+
+  public static int GetCollisionPlayerId(PlayerCollision col) {
+   if (col == null || PlayerColIdHolderField == null) return 0;
+   var h = PlayerColIdHolderField.GetValue(col) as IPlayerIdHolder;
+   return h != null ? h.GetPlayerId() : 0;
   }
 
   // Deterministic per-tick update called by PerkSimTicker
@@ -761,6 +781,7 @@ namespace BoplDraft {
    if (!Plugin.Active || Plugin.State != DraftPhase.Fighting) return;
    if (GameSessionHandler.HasGameEnded()) return;
 
+   TickSpawnInvulnerability(dt);
    TickDelayedExplosions(dt);
    TickImpersonations(dt);
    TickHomingObjects(dt);
@@ -773,6 +794,45 @@ namespace BoplDraft {
    TickWinchZips(dt);
    TickTectonicPlatforms(dt);
    WeaponPerks_ArenaAndSpells.TickArenaPerks(dt);
+  }
+
+  static void TickSpawnInvulnerability(Fix dt) {
+   if (RoundSpawnInvulnTimers.Count == 0) return;
+   var keys = RoundSpawnInvulnTimers.Keys.OrderBy(k => k).ToList();
+   var expired = new HashSet<int>();
+   for (int i = 0; i < keys.Count; i++) {
+    int pid = keys[i];
+    Fix rem = RoundSpawnInvulnTimers[pid] - GameTime.FixedDeltaTime(pid, dt);
+    if (rem <= Fix.Zero) {
+     RoundSpawnInvulnTimers.Remove(pid);
+     expired.Add(pid);
+    } else {
+     RoundSpawnInvulnTimers[pid] = rem;
+    }
+   }
+   // Sync InvulnBits.RoundSpawn onto all active PlayerCollisions (handles ability transforms too!)
+   var cols = UObj.FindObjectsOfType<PlayerCollision>();
+   for (int i = 0; i < cols.Length; i++) {
+    var col = cols[i];
+    if (col == null || col.IsDestroyed) continue;
+    int pid = GetCollisionPlayerId(col);
+    if (pid <= 0) continue;
+    if (RoundSpawnInvulnTimers.ContainsKey(pid)) {
+     col.SetInvulnerable(true, InvulnBits.RoundSpawn);
+    } else if (expired.Contains(pid)) {
+     col.SetInvulnerable(false, InvulnBits.RoundSpawn);
+    }
+   }
+   if (expired.Count > 0) {
+    // Also clear RoundSpawn on inactive SlimeControllers (e.g. player currently inside an ability when 2s expired)
+    var slimes = Resources.FindObjectsOfTypeAll<SlimeController>();
+    for (int i = 0; i < slimes.Length; i++) {
+     var sc = slimes[i];
+     if (sc == null || sc.IsDestroyed || !expired.Contains(sc.playerNumber)) continue;
+     var col = sc.GetPlayerCollision();
+     if (col != null && !col.IsDestroyed) col.SetInvulnerable(false, InvulnBits.RoundSpawn);
+    }
+   }
   }
 
   static void TickTectonicPlatforms(Fix dt) {
@@ -1119,12 +1179,9 @@ namespace BoplDraft {
     }
     // Keep missile stabilized while remotely steered so Missile.UpdateSim doesn't trigger instability after 3 ticks!
     rm.Missile.Stabilize();
-    Vec2 desired;
-    if (p.UsesKeyboardAndMouse) {
-     desired = Vec2.NormalizedSafe((Vec2)p.mouseWorldPos - rm.Body.position);
-    } else {
-     desired = Vec2.NormalizedSafe(p.AimVector());
-    }
+    // CRITICAL FOR ONLINE LOCKSTEP: NEVER read local-only p.UsesKeyboardAndMouse or p.mouseWorldPos!
+    // p.AimVector() is synced in every InputPacket across all peers so simulation stays 100% deterministic.
+    Vec2 desired = Vec2.NormalizedSafe(p.AimVector());
     if (desired != Vec2.zero) {
      Fix step = GameTime.FixedDeltaTime(rm.OwnerId, dt) * rm.TurnSpeed;
      Vec2 curDir = Vec2.NormalizedSafe(rm.Body.velocity);
@@ -1144,12 +1201,145 @@ namespace BoplDraft {
  }
 
  public sealed class PerkSimTicker : MonoUpdatable {
+  const int RingSegments = 36;
+  const int ArcSegments = 10;
+  readonly List<LineRenderer> outerRings = new List<LineRenderer>();
+  readonly List<LineRenderer> innerArcs = new List<LineRenderer>();
+  Material ringMat;
+
   private void Awake() {
    Updater.RegisterUpdatable(this);
   }
+
   public override void Init() { }
+
   public override void UpdateSim(Fix simDeltaTime) {
    PerkRuntime.TickSimulation(simDeltaTime);
+  }
+
+  // Purely visual invincibility halo rendered in LateUpdate — zero physics/lockstep impact!
+  private void LateUpdate() {
+   if (!Plugin.Active || Plugin.State != DraftPhase.Fighting || GameSessionHandler.HasGameEnded()) {
+    HideRingsFrom(0);
+    return;
+   }
+   try {
+    var cols = UObj.FindObjectsOfType<PlayerCollision>();
+    int used = 0;
+    float t = Time.realtimeSinceStartup;
+    for (int i = 0; i < cols.Length; i++) {
+     var col = cols[i];
+     if (col == null || col.IsDestroyed || !col.gameObject.activeInHierarchy || !col.IsInvulnerable) continue;
+     int pid = PerkRuntime.GetCollisionPlayerId(col);
+     if (pid <= 0) continue;
+     var sc = col.GetComponent<SlimeController>();
+     // Do not draw shield while player is hidden during spawn-drop / revive waiting animation
+     if (sc != null && !sc.HasSpawned) continue;
+     var sr = col.GetComponent<SpriteRenderer>();
+     if (sr != null && !sr.enabled) continue;
+     // Never leak invisible Ethereal Form players to enemies (local owner still sees a subtle ring!)
+     var player = PlayerHandler.Get() != null ? PlayerHandler.Get().GetPlayer(pid) : null;
+     bool invis = PerkRuntime.IsPlayerInvisible(pid);
+     if (invis && (player == null || !player.IsLocalPlayer)) continue;
+
+     Vector3 center = col.transform.position;
+     var pb = PerkRuntime.PlayerColBodyField != null ? PerkRuntime.PlayerColBodyField.GetValue(col) as PlayerBody : null;
+     if (pb != null && !pb.IsDestroyed) center = (Vector3)pb.position;
+     center.z = -1.5f;
+
+     float scale = player != null ? Mathf.Clamp((float)player.Scale, 0.35f, 3.2f) : 1f;
+     float baseRad = 1.45f * scale;
+
+     // Flash faster during final 0.6s of round-start spawn invincibility to warn player!
+     Fix spawnRem;
+     bool endingSoon = PerkRuntime.RoundSpawnInvulnTimers.TryGetValue(pid, out spawnRem) && spawnRem > Fix.Zero && spawnRem < (Fix)0.6;
+     float pulseFreq = endingSoon ? 18f : 6.5f;
+     float pulse = 0.5f + 0.5f * Mathf.Sin(t * pulseFreq);
+     float alpha = invis ? 0.38f : (endingSoon ? (0.35f + 0.65f * pulse) : (0.72f + 0.28f * pulse));
+     float rad = baseRad * (1f + 0.06f * pulse);
+
+     Color outerCol = Color.Lerp(new Color(1f, 0.84f, 0.22f, alpha), new Color(1f, 0.99f, 0.80f, alpha), pulse);
+     Color innerCol = new Color(0.55f, 0.96f, 1f, alpha * 0.92f);
+
+     EnsureRingPool(used + 1);
+     DrawCircle(outerRings[used], center, rad, 0.14f * Mathf.Clamp(scale, 0.7f, 1.8f), outerCol);
+     DrawSpinningArc(innerArcs[used], center, rad * 1.18f, t * 4.2f + pid * 1.3f, 0.09f * Mathf.Clamp(scale, 0.7f, 1.8f), innerCol);
+     used++;
+    }
+    HideRingsFrom(used);
+   } catch { }
+  }
+
+  Material GetRingMaterial() {
+   if (ringMat == null) {
+    Shader sh = Shader.Find("Sprites/Default");
+    if (sh == null) sh = Shader.Find("UI/Default");
+    ringMat = new Material(sh);
+   }
+   return ringMat;
+  }
+
+  LineRenderer CreateRingRenderer(string name, int count, bool loop, int sortingOrder) {
+   var go = new GameObject(name);
+   go.transform.SetParent(transform, false);
+   var lr = go.AddComponent<LineRenderer>();
+   lr.useWorldSpace = true;
+   lr.loop = loop;
+   lr.positionCount = count;
+   lr.material = GetRingMaterial();
+   lr.sortingOrder = sortingOrder;
+   lr.numCapVertices = 4;
+   lr.numCornerVertices = 4;
+   lr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+   lr.receiveShadows = false;
+   return lr;
+  }
+
+  void EnsureRingPool(int needed) {
+   while (outerRings.Count < needed) {
+    outerRings.Add(CreateRingRenderer("InvulnRing_" + outerRings.Count, RingSegments, true, 500));
+    innerArcs.Add(CreateRingRenderer("InvulnArc_" + innerArcs.Count, ArcSegments, false, 501));
+   }
+  }
+
+  void HideRingsFrom(int startIdx) {
+   for (int i = startIdx; i < outerRings.Count; i++) {
+    if (outerRings[i] != null && outerRings[i].gameObject.activeSelf) outerRings[i].gameObject.SetActive(false);
+    if (innerArcs[i] != null && innerArcs[i].gameObject.activeSelf) innerArcs[i].gameObject.SetActive(false);
+   }
+  }
+
+  static void DrawCircle(LineRenderer lr, Vector3 center, float radius, float width, Color col) {
+   if (lr == null) return;
+   if (!lr.gameObject.activeSelf) lr.gameObject.SetActive(true);
+   lr.startWidth = width;
+   lr.endWidth = width;
+   lr.startColor = col;
+   lr.endColor = col;
+   float step = Mathf.PI * 2f / RingSegments;
+   for (int i = 0; i < RingSegments; i++) {
+    float a = i * step;
+    lr.SetPosition(i, new Vector3(center.x + Mathf.Cos(a) * radius, center.y + Mathf.Sin(a) * radius, center.z));
+   }
+  }
+
+  static void DrawSpinningArc(LineRenderer lr, Vector3 center, float radius, float startAngle, float width, Color col) {
+   if (lr == null) return;
+   if (!lr.gameObject.activeSelf) lr.gameObject.SetActive(true);
+   lr.startWidth = width;
+   lr.endWidth = width * 0.25f;
+   lr.startColor = col;
+   lr.endColor = new Color(col.r, col.g, col.b, 0f);
+   float arcLen = Mathf.PI * 0.72f;
+   for (int i = 0; i < ArcSegments; i++) {
+    float f = i / (float)(ArcSegments - 1);
+    float a = startAngle - f * arcLen;
+    lr.SetPosition(i, new Vector3(center.x + Mathf.Cos(a) * radius, center.y + Mathf.Sin(a) * radius, center.z));
+   }
+  }
+
+  private void OnDestroy() {
+   if (ringMat != null) UObj.Destroy(ringMat);
   }
  }
 }

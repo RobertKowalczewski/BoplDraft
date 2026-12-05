@@ -267,15 +267,16 @@ namespace BoplDraft {
    if (Plugin.State == DraftPhase.Draft && offset == 0) Plugin.Skip();
   }
 
-  GUIStyle Text(int size, Color color, TextAnchor anchor, bool bold = false) {
-   string key = size + "/" + color.GetHashCode() + "/" + anchor + "/" + bold;
+  GUIStyle Text(int size, Color color, TextAnchor anchor, bool bold = false, bool wordWrap = true) {
+   string key = size + "/" + color.GetHashCode() + "/" + anchor + "/" + bold + "/" + wordWrap;
    GUIStyle style;
    if (textStyles.TryGetValue(key, out style)) return style;
    style = new GUIStyle(GUI.skin.label);
    style.fontSize = size;
    style.normal.textColor = color;
    style.alignment = anchor;
-   style.wordWrap = true;
+   style.wordWrap = wordWrap;
+   style.clipping = TextClipping.Clip;
    style.fontStyle = bold ? FontStyle.Bold : FontStyle.Normal;
    style.padding = new RectOffset(0, 0, 0, 0);
    textStyles[key] = style;
@@ -404,9 +405,9 @@ namespace BoplDraft {
   void Fill(Rect r, Color color) { var old = GUI.color; GUI.color = color; GUI.DrawTexture(r, white); GUI.color = old; }
   void TextAt(Rect r, string value, GUIStyle style) { GUI.Label(r, value, style); }
 
-  void ShadowTextAt(Rect r, string value, int size, Color color, TextAnchor anchor, bool bold = true) {
-   TextAt(new Rect(r.x + 1, r.y + 1, r.width, r.height), value, Text(size, Alpha(Color.black, 0.72f), anchor, bold));
-   TextAt(r, value, Text(size, color, anchor, bold));
+  void ShadowTextAt(Rect r, string value, int size, Color color, TextAnchor anchor, bool bold = true, bool wordWrap = true) {
+   TextAt(new Rect(r.x + 1, r.y + 1, r.width, r.height), value, Text(size, Alpha(Color.black, 0.72f), anchor, bold, wordWrap));
+   TextAt(r, value, Text(size, color, anchor, bold, wordWrap));
   }
 
   void GetTeamColors(int team, out Color fill, out Color border) {
@@ -1325,76 +1326,113 @@ namespace BoplDraft {
     Rect ch = new Rect(col.x + 8, col.y + 8, col.width - 16, 42);
     Round(ch, Alpha(tFill, 0.28f));
     DrawBopl(new Rect(ch.x + 6, ch.y + 5, 32, 32), b.Id);
-    ShadowTextAt(new Rect(ch.x + 44, ch.y, ch.width - 130, ch.height), DraftNet.PlayerLabel(b.Id), 16, White, TextAnchor.MiddleLeft, true);
+    int nameFontSz = builds.Count >= 4 ? 13 : (builds.Count == 3 ? 14 : 16);
+    float winsReserve = Plugin.SandboxMode ? 8f : 76f;
+    ShadowTextAt(new Rect(ch.x + 44, ch.y, Math.Max(40f, ch.width - 48f - winsReserve), ch.height), DraftNet.PlayerLabel(b.Id), nameFontSz, White, TextAnchor.MiddleLeft, true, false);
     if (!Plugin.SandboxMode) {
-     ShadowTextAt(new Rect(ch.xMax - 86, ch.y, 78, ch.height), Plugin.Match.Score(b.Team) + " WINS", 14, tBorder, TextAnchor.MiddleRight, true);
+     ShadowTextAt(new Rect(ch.xMax - 74, ch.y, 68, ch.height), Plugin.Match.Score(b.Team) + " WINS", builds.Count >= 4 ? 12 : 14, tBorder, TextAnchor.MiddleRight, true, false);
     }
 
     TextAt(new Rect(col.x + 12, col.y + 54, col.width - 24, 18),
      Plugin.SandboxMode ? ("Weapons: " + b.Weapons.Count + "/" + b.MaxWeaponSlots + "   |   Active Perks: " + b.Levels.Count)
       : ("Rerolls: " + b.Credits + "   |   Weapon Slots: " + b.Weapons.Count + "/" + b.MaxWeaponSlots),
-     Text(12, Muted, TextAnchor.MiddleLeft));
+     Text(12, Muted, TextAnchor.MiddleLeft, false, false));
 
     // Equipped Weapons Strip
     Rect wepBox = new Rect(col.x + 10, col.y + 76, col.width - 20, 44);
     Round(wepBox, Alpha(Ink, 0.72f));
     if (b.Weapons.Count == 0) {
-     TextAt(wepBox, "NO WEAPONS EQUIPPED", Text(12, Coral, TextAnchor.MiddleCenter, true));
+     TextAt(wepBox, "NO WEAPONS EQUIPPED", Text(12, Coral, TextAnchor.MiddleCenter, true, false));
     } else {
      float wItemW = (wepBox.width - 12f) / Math.Max(1, b.Weapons.Count);
+     bool compactWep = wItemW < 105f;
+     float iconSz = compactWep ? 22f : 28f;
+     int wepFont = compactWep ? 10 : 12;
      for (int w = 0; w < b.Weapons.Count; w++) {
       Rect wr = new Rect(wepBox.x + 6 + w * wItemW, wepBox.y + 5, wItemW - 4, 34);
       Round(wr, Alpha(CardBg, 0.90f));
-      Icon(new Rect(wr.x + 4, wr.y + 3, 28, 28), b.Weapons[w]);
-      TextAt(new Rect(wr.x + 35, wr.y, wr.width - 38, 34), b.Weapons[w], Text(12, White, TextAnchor.MiddleLeft, true));
+      Icon(new Rect(wr.x + 4, wr.y + (34f - iconSz) * 0.5f, iconSz, iconSz), b.Weapons[w]);
+      float tx = wr.x + 6f + iconSz;
+      TextAt(new Rect(tx, wr.y, Math.Max(12f, wr.xMax - tx - 3f), 34), b.Weapons[w], Text(wepFont, White, TextAnchor.MiddleLeft, true, false));
      }
     }
 
-    // Perks List (Most Recent on Top, Rarity Colored, With Ability Icons!)
+    // Perks List (Most Recent on Top, Rarity Colored, With Ability Icons & Dynamic Row Heights so text NEVER clips!)
     var ordered = b.OrderedPerkIds();
-    TextAt(new Rect(col.x + 12, col.y + 126, col.width - 24, 18), "PERKS (" + ordered.Count + ")  ·  MOST RECENT ON TOP", Text(11, Muted, TextAnchor.MiddleLeft, true));
+    TextAt(new Rect(col.x + 12, col.y + 126, col.width - 24, 18), "PERKS (" + ordered.Count + ")  ·  MOST RECENT ON TOP", Text(11, Muted, TextAnchor.MiddleLeft, true, false));
 
     Rect scrollViewRect = new Rect(col.x + 8, col.y + 146, col.width - 16, col.height - 154);
-    float rowH = 58f, rowGap = 6f;
-    float contentH = Math.Max(scrollViewRect.height, ordered.Count * (rowH + rowGap) + 4f);
+    float rowGap = 6f;
+    float innerW = scrollViewRect.width - 18f;
+    var rowPerks = new List<PerkDef>(ordered.Count);
+    var rowDescs = new List<string>(ordered.Count);
+    var rowNameHs = new List<float>(ordered.Count);
+    var rowDescHs = new List<float>(ordered.Count);
+    var rowHeights = new List<float>(ordered.Count);
+    float totalH = 4f;
+    for (int k = 0; k < ordered.Count; k++) {
+     var perk = Catalog.Perk(ordered[k]);
+     if (perk == null) continue;
+     int lvl = b.Level(ordered[k]);
+     bool on = perk.Weapon == null || b.Equipped(perk.Weapon);
+     float badgeW = on ? 64f : 74f;
+     float nameW = Math.Max(40f, innerW - 68f - badgeW);
+     float descW = Math.Max(60f, innerW - 66f);
+     string descText = perk.FormatActiveSummary(lvl);
+     GUIStyle nameSt = Text(14, White, TextAnchor.UpperLeft, true, true);
+     GUIStyle descSt = Text(12, White, TextAnchor.UpperLeft, false, true);
+     float nameH = Math.Max(20f, nameSt.CalcHeight(new GUIContent(perk.Name), nameW));
+     float descH = Math.Max(18f, descSt.CalcHeight(new GUIContent(descText), descW));
+     float rh = Math.Max(56f, 7f + nameH + 3f + descH + 8f);
+     rowPerks.Add(perk);
+     rowDescs.Add(descText);
+     rowNameHs.Add(nameH);
+     rowDescHs.Add(descH);
+     rowHeights.Add(rh);
+     totalH += rh + rowGap;
+    }
+
+    float contentH = Math.Max(scrollViewRect.height, totalH);
     int scrollIdx = i < inspectScrolls.Length ? i : 0;
     inspectScrolls[scrollIdx] = GUI.BeginScrollView(scrollViewRect, inspectScrolls[scrollIdx], new Rect(0, 0, scrollViewRect.width - 16, contentH));
-    if (ordered.Count == 0) {
+    if (rowPerks.Count == 0) {
      TextAt(new Rect(8, 16, scrollViewRect.width - 32, 28), "No perks drafted yet.", Text(14, Muted, TextAnchor.MiddleCenter));
     } else {
-     float innerW = scrollViewRect.width - 18f;
-     for (int k = 0; k < ordered.Count; k++) {
-      string pidStr = ordered[k];
-      var perk = Catalog.Perk(pidStr);
-      if (perk == null) continue;
-      int lvl = b.Level(pidStr);
+     float curY = 0f;
+     for (int k = 0; k < rowPerks.Count; k++) {
+      var perk = rowPerks[k];
+      int lvl = b.Level(perk.Id);
       bool on = perk.Weapon == null || b.Equipped(perk.Weapon);
       Color rarCol = RarityColors[(int)perk.Rarity];
       Color effectiveCol = on ? rarCol : Alpha(rarCol, 0.55f);
+      float rh = rowHeights[k];
 
-      Rect row = new Rect(0, k * (rowH + rowGap), innerW, rowH);
+      Rect row = new Rect(0, curY, innerW, rh);
       Round(row, on ? Color.Lerp(CardBg, rarCol, 0.11f) : Alpha(Ink, 0.72f));
       Round(new Rect(row.x + 2, row.y + 6, 4, row.height - 12), effectiveCol);
 
-      // Left icon box (rounded box — zero thin square!)
-      Rect iconBox = new Rect(row.x + 12, row.y + 10, 38, 38);
+      // Left icon box (vertically centered in dynamic row!)
+      Rect iconBox = new Rect(row.x + 12, row.y + (row.height - 38f) * 0.5f, 38, 38);
       RoundBox(iconBox, Alpha(Ink, 0.88f), Alpha(effectiveCol, 0.65f), 1.4f);
       if (perk.Weapon != null) {
        Icon(new Rect(iconBox.x + 3, iconBox.y + 3, 32, 32), perk.Weapon);
       } else {
-       TextAt(iconBox, "GEN", Text(12, effectiveCol, TextAnchor.MiddleCenter, true));
+       TextAt(iconBox, "GEN", Text(12, effectiveCol, TextAnchor.MiddleCenter, true, false));
       }
 
-      // Right-aligned tier pill (uses pillStyle via Round — zero weird seam line!)
+      // Right-aligned tier pill
       string tierText = perk.Rarity == Rarity.Unique ? "UNIQUE" : (perk.Rarity == Rarity.Rare ? ("T" + lvl + "/3") : ("LVL " + lvl));
       if (!on) tierText = "DORMANT";
       float badgeW = on ? 64f : 74f;
       Rect badge = new Rect(row.xMax - badgeW - 8, row.y + 7, badgeW, 20);
       Round(badge, Alpha(on ? rarCol : Coral, 0.22f));
-      TextAt(badge, tierText, Text(11, on ? rarCol : Coral, TextAnchor.MiddleCenter, true));
+      TextAt(badge, tierText, Text(11, on ? rarCol : Coral, TextAnchor.MiddleCenter, true, false));
 
-      TextAt(new Rect(row.x + 58, row.y + 5, row.width - 68 - badgeW, 22), perk.Name, Text(14, effectiveCol, TextAnchor.MiddleLeft, true));
-      TextAt(new Rect(row.x + 58, row.y + 26, row.width - 66, 28), perk.FormatActiveSummary(lvl), Text(12, on ? White : Muted, TextAnchor.MiddleLeft));
+      float nameH = rowNameHs[k];
+      float descH = rowDescHs[k];
+      TextAt(new Rect(row.x + 58, row.y + 7, Math.Max(40f, row.width - 68f - badgeW), nameH + 2f), perk.Name, Text(14, effectiveCol, TextAnchor.UpperLeft, true, true));
+      TextAt(new Rect(row.x + 58, row.y + 7 + nameH + 3f, Math.Max(60f, row.width - 66f), descH + 4f), rowDescs[k], Text(12, on ? White : Muted, TextAnchor.UpperLeft, false, true));
+      curY += rh + rowGap;
      }
     }
     GUI.EndScrollView();

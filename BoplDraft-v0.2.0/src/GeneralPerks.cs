@@ -38,6 +38,7 @@ namespace BoplDraft {
    h.Patch(AccessTools.Method(typeof(AbilityReadyIndicator), "SetCooldownProgress"), new HarmonyMethod(typeof(GeneralPerks), "CooldownProgressPrefix"), null);
    h.Patch(AccessTools.Method(typeof(Player), "Kill"), null, new HarmonyMethod(typeof(GeneralPerks), "PlayerKillPostfix"));
    h.Patch(AccessTools.Method(typeof(PlayerCollision), "KillPlayerOnCollision"), new HarmonyMethod(typeof(GeneralPerks), "CollisionInvulnSquishPrefix"), null);
+   h.Patch(AccessTools.Method(typeof(PlayerCollision), "killPlayer"), new HarmonyMethod(typeof(GeneralPerks), "SpawnInvulnKillGuardPrefix"), null);
   }
 
   public static void ResetPhysicsCache() {
@@ -182,9 +183,15 @@ namespace BoplDraft {
     BindSlimeAbilities(__instance, pid, b);
 
     // Apply Starting Size (+1/+2/+3 or -1/-2/-3 stages, keeping vanilla [0.3, 3.0] clamp!)
+    // + Grant 2.0s Round-Start Invincibility to every player at the start of the round!
     // Apply once per round per player on first spawn
     if (!PerkRuntime.SpawnedStartingClones.Contains(pid)) {
      PerkRuntime.SpawnedStartingClones.Add(pid);
+     PerkRuntime.RoundSpawnInvulnTimers[pid] = (Fix)2L;
+     var spawnCol = __instance.GetPlayerCollision();
+     if (spawnCol != null && !spawnCol.IsDestroyed) {
+      PerkRuntime.SetCustomInvulnerable(spawnCol, InvulnBits.RoundSpawn, true);
+     }
      var player = PlayerHandler.Get().GetPlayer(pid);
      if (player != null) {
       int upStages = (int)Math.Round(PerkRuntime.Val(pid, "gen_size_up"));
@@ -201,9 +208,17 @@ namespace BoplDraft {
      if (cloneWeps > 0 && !__instance.isAbilitylessClone && !PerkRuntime.ActiveDecoySlimes.Contains(sid)) {
       SpawnStartingClone(__instance, pid, cloneWeps);
      }
-    } else if (PerkRuntime.ActiveImpersonations.ContainsKey(pid)) {
-     // Clones spawned during an active impersonation inherit the impersonated appearance!
-     WeaponPerks_RaysAndBeams.ApplyImpersonationVisualToClone(__instance, pid);
+    } else {
+     if (PerkRuntime.RoundSpawnInvulnTimers.ContainsKey(pid) && !PerkRuntime.ActiveDecoySlimes.Contains(sid)) {
+      var spawnCol = __instance.GetPlayerCollision();
+      if (spawnCol != null && !spawnCol.IsDestroyed) {
+       PerkRuntime.SetCustomInvulnerable(spawnCol, InvulnBits.RoundSpawn, true);
+      }
+     }
+     if (PerkRuntime.ActiveImpersonations.ContainsKey(pid)) {
+      // Clones spawned during an active impersonation inherit the impersonated appearance!
+      WeaponPerks_RaysAndBeams.ApplyImpersonationVisualToClone(__instance, pid);
+     }
     }
    } catch (Exception e) { Plugin.Error(e); }
   }
@@ -444,6 +459,22 @@ namespace BoplDraft {
      PerkRuntime.ResetAllCooldownsForPlayer(killerId);
     }
    }
+  }
+
+  // Ensure 2s Round-Start Invincibility protects across any ability transform during the opening 2s!
+  public static bool SpawnInvulnKillGuardPrefix(PlayerCollision __instance, int __0, bool __1, bool __2, CauseOfDeath __3, ref bool __result) {
+   if (!Plugin.Active || __instance == null || __2) return true;
+   int pid = PerkRuntime.GetCollisionPlayerId(__instance);
+   if (pid <= 0) return true;
+   Fix rem;
+   if (PerkRuntime.RoundSpawnInvulnTimers.TryGetValue(pid, out rem) && rem > Fix.Zero) {
+    var sc = __instance.GetComponent<SlimeController>();
+    if (sc != null && PerkRuntime.ActiveDecoySlimes.Contains(sc.GetInstanceID())) return true;
+    __instance.SetInvulnerable(true, InvulnBits.RoundSpawn);
+    __result = false;
+    return false;
+   }
+   return true;
   }
 
   // Custom Invincibility rules (Q12): Black Hole (already ignoreInvulnerability=true) & Squishing ALWAYS kill!
