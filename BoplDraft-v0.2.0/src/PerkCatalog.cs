@@ -322,7 +322,7 @@ namespace BoplDraft {
 
    // ==================== 11. TIME STOP (7) ====================
    C("time_cd", "Time Cooldown", "Time Stop", "Lower Time Stop cooldown", -20, "%");
-   C("time_channel", "Fast Channel", "Time Stop", "Time Stop channeling speed", 25, "%");
+   C("time_channel", "Fast Channel", "Time Stop", "Time Stop channeling speed", 50, "%");
    C("time_duration", "Frozen Epoch", "Time Stop", "Time freeze duration", 30, "%");
    R("time_move", "Chrono Drift", "Time Stop", "Move toward cursor while channeling", 20, 40, 60, "%");
    U("time_rewind", "Temporal Anchor", "Time Stop", "Return to channel start position when Time Stop ends");

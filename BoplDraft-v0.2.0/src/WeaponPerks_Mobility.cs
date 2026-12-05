@@ -24,6 +24,7 @@ namespace BoplDraft {
   static readonly FieldInfo RollMovingRightF = AccessTools.Field(typeof(Roll), "movingRight");
   static readonly FieldInfo RollHasChargedF = AccessTools.Field(typeof(Roll), "hasCharged");
   static readonly FieldInfo RollIsChargingF = AccessTools.Field(typeof(Roll), "isCharging");
+  static readonly MethodInfo RollReleaseDashM = AccessTools.Method(typeof(Roll), "ReleaseDash");
 
   static readonly FieldInfo RockBodyF = AccessTools.Field(typeof(BounceBall), "body");
   static readonly FieldInfo RockInfoF = AccessTools.Field(typeof(BounceBall), "playerInfo");
@@ -277,21 +278,28 @@ namespace BoplDraft {
     PerkRuntime.DashGravityMult[sid] = PerkRuntime.ReductionFix(pid, "dash_low_grav", 0.1);
    }
 
-   // Double Dash Unique: 1st dash leaves a 2nd charge available immediately for 1.5s
+   // Double Dash Unique: 1st dash grants a 2nd charge for 1.5s, but ONLY after the Dash button is released (2nd click)!
    if (PerkRuntime.Has(pid, "dash_double")) {
     int used;
     PerkRuntime.DashSecondCharge.TryGetValue(sid, out used);
     if (used == 0) {
      PerkRuntime.DashSecondCharge[sid] = 1;
      PerkRuntime.DashSecondWindow[sid] = PerkRuntime.FixFromDouble(PerkRuntime.Val(pid, "dash_double"));
-     var timers = PerkRuntime.SlimeTimersField != null ? PerkRuntime.SlimeTimersField.GetValue(sc) as Fix[] : null;
      int slot = info.AbilityButtonUsedIndex012;
-     if (timers != null && slot >= 0 && slot < timers.Length) {
-      timers[slot] = (Fix)100000L;
+     var p = PlayerHandler.Get() != null ? PlayerHandler.Get().GetPlayer(pid) : null;
+     var timers = PerkRuntime.SlimeTimersField != null ? PerkRuntime.SlimeTimersField.GetValue(sc) as Fix[] : null;
+     if (p != null && slot >= 0 && p.AbilityButtonIsDown(slot)) {
+      // Hold cooldown at 0 until player releases the Dash button, then unlock the 2nd charge!
+      PerkRuntime.DashNeedsButtonRelease[sid] = slot;
+      if (timers != null && slot < timers.Length) timers[slot] = Fix.Zero;
+     } else {
+      PerkRuntime.DashNeedsButtonRelease.Remove(sid);
+      if (timers != null && slot >= 0 && slot < timers.Length) timers[slot] = (Fix)100000L;
      }
     } else {
      PerkRuntime.DashSecondCharge.Remove(sid);
      PerkRuntime.DashSecondWindow.Remove(sid);
+     PerkRuntime.DashNeedsButtonRelease.Remove(sid);
     }
    }
   }
@@ -317,15 +325,18 @@ namespace BoplDraft {
    var sc = info.slimeController;
    if (sc == null || __0.isDead) return;
    if (PerkRuntime.Has(pid, "roll_hop") && !__0.isGrounded) {
-    Fix elapsed = (Fix)RollTimeRelF.GetValue(__instance);
-    Fix rem = __instance.maxDuration - elapsed;
-    if (rem > (Fix)0.15) {
-     var phy = RollPhyF.GetValue(__instance) as PlayerPhysics;
-     var g = phy != null ? phy.getAttachedGround() : null;
-     int sid = sc.GetInstanceID();
-     PerkRuntime.RollHopRemaining[sid] = rem;
-     PerkRuntime.RollHopSourcePlatform[sid] = g != null ? g.GetInstanceID() : -1;
-     PerkRuntime.RollHopMovingRight[sid] = (bool)RollMovingRightF.GetValue(__instance);
+    bool wasCharging = RollIsChargingF != null && (bool)RollIsChargingF.GetValue(__instance);
+    if (!wasCharging) {
+     Fix elapsed = (Fix)RollTimeRelF.GetValue(__instance);
+     Fix rem = __instance.dashTime - elapsed;
+     if (rem > (Fix)0.12) {
+      var phy = RollPhyF.GetValue(__instance) as PlayerPhysics;
+      var g = phy != null ? phy.getAttachedGround() : null;
+      int sid = sc.GetInstanceID();
+      PerkRuntime.RollHopRemaining[sid] = rem;
+      PerkRuntime.RollHopSourcePlatform[sid] = g != null ? g.GetInstanceID() : -1;
+      PerkRuntime.RollHopMovingRight[sid] = (bool)RollMovingRightF.GetValue(__instance);
+     }
     }
    }
   }
@@ -337,10 +348,13 @@ namespace BoplDraft {
    if (!PerkRuntime.RollHopRemaining.TryGetValue(sid, out rem) || rem <= Fix.Zero) return;
    int srcId;
    PerkRuntime.RollHopSourcePlatform.TryGetValue(sid, out srcId);
+   bool movingRight = true;
+   PerkRuntime.RollHopMovingRight.TryGetValue(sid, out movingRight);
    PerkRuntime.RollHopRemaining.Remove(sid);
    PerkRuntime.RollHopSourcePlatform.Remove(sid);
+   PerkRuntime.RollHopMovingRight.Remove(sid);
    if (newGround.GetInstanceID() == srcId) return;
-   // Find Roll ability on this slime and enter it immediately!
+   // Find Roll ability on this slime, enter it, and immediately invoke ReleaseDash() so it rolls at full speed with zero charge anim!
    if (sc.abilities == null) return;
    for (int i = 0; i < sc.abilities.Count; i++) {
     var ab = sc.abilities[i];
@@ -353,9 +367,13 @@ namespace BoplDraft {
      if (enterM != null) {
       try {
        enterM.Invoke(sc, new object[] { i, false });
+       RollMovingRightF.SetValue(roll, movingRight);
+       int dirSign = movingRight ? -1 : 1;
+       roll.transform.localScale = new Vector3(Mathf.Abs(roll.transform.localScale.y) * dirSign, roll.transform.localScale.y, roll.transform.localScale.z);
        RollHasChargedF.SetValue(roll, true);
-       RollIsChargingF.SetValue(roll, false);
-       Fix used = Fix.Max(Fix.Zero, roll.maxDuration - rem);
+       if (RollReleaseDashM != null) RollReleaseDashM.Invoke(roll, null);
+       else RollIsChargingF.SetValue(roll, false);
+       Fix used = Fix.Max(Fix.Zero, roll.dashTime - rem);
        RollTimeRelF.SetValue(roll, used);
       } catch { }
      }

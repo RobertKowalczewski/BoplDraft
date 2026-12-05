@@ -505,9 +505,15 @@ namespace BoplDraft {
   }
 
   internal static void HostApplyLoadedSave(MatchSaveData save) {
-   if (!Plugin.Active || Plugin.Match == null || save == null) return;
+   if (!Plugin.Active || Plugin.Match == null || save == null) {
+    Plugin.Diagnostic("HostApplyLoadedSave ignored: Active=" + Plugin.Active + ", Match=" + (Plugin.Match != null) + ", save=" + (save != null));
+    return;
+   }
    if (Plugin.Online && !IsHost) return;
-   if (!Plugin.Match.ApplySaveData(save)) return;
+   if (!Plugin.Match.ApplySaveData(save)) {
+    Plugin.Diagnostic("HostApplyLoadedSave: ApplySaveData returned false");
+    return;
+   }
    Plugin.SyncUnityPlayerStatsFromMatch();
    Plugin.ApplyLoadoutsInternal();
    Plugin.Queue.Clear();
@@ -519,6 +525,7 @@ namespace BoplDraft {
    ReadyMask = 0;
    Plugin.State = DraftPhase.Ready;
    Plugin.RoundMessage = "Loaded saved match (Round " + Plugin.Match.Rounds + ")";
+   Plugin.Diagnostic("HostApplyLoadedSave succeeded: Round=" + Plugin.Match.Rounds + ", Goal=" + Plugin.Match.Goal + ", Builds=" + Plugin.Match.Builds.Count);
    if (Plugin.Online && IsHost) {
     BroadcastConfigSync();
     BroadcastCurrentState();
@@ -740,6 +747,7 @@ namespace BoplDraft {
   static void HostStartNextRound() {
    if (!IsHost || Plugin.Match == null) return;
    if (Plugin.Match.Rounds >= 1) MatchSaveManager.SaveRoundSnapshot(Plugin.Match);
+   if (!GameSession.IsInitialized()) GameSession.Init();
    byte levelIdx = 0;
    if (Plugin.Match.Rounds > 0) {
     levelIdx = GameSession.CurrentLevel();

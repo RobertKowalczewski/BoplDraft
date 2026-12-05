@@ -76,12 +76,27 @@ public static class CoreTests {
    for (int k = 0; k < 20; k++) teamEng.EndRound(0);
    Check(p3.Credits == 5 && p4.Credits == 5, "rerolls capped at 5");
 
-   // Test infinite Common tiers, additive same-perk & multiplicative cross-perk math
+   // Test infinite Common tiers (uncapped perks), 100% cooldown cap, max weapon size cap, & Time Stop +50% Fast Channel
+   Check(Math.Abs(Catalog.Perk("time_channel").Val(0) - 50.0) < 1e-6, "time_channel is +50% per tier");
    teamEng.Choose(p1, new Card(Kind.Weapon, "Bow"));
    for (int lvl = 1; lvl <= 7; lvl++) {
-    Check(teamEng.Choose(p1, new Card(Kind.Perk, "bow_cd")), "infinite common pick " + lvl);
-    Check(p1.Level("bow_cd") == lvl, "common level " + lvl);
+    Check(teamEng.Choose(p1, new Card(Kind.Perk, "bow_speed")), "infinite common pick " + lvl);
+    Check(p1.Level("bow_speed") == lvl, "common level " + lvl);
    }
+   for (int lvl = 1; lvl <= 5; lvl++) {
+    Check(teamEng.Choose(p1, new Card(Kind.Perk, "bow_cd")), "cooldown pick " + lvl);
+   }
+   Check(!p1.Eligible(Catalog.Perk("bow_cd")), "cooldown perk stops being offered at 100% reduction");
+   for (int lvl = 1; lvl <= 5; lvl++) {
+    Check(teamEng.Choose(p1, new Card(Kind.Perk, "bow_size")), "size pick " + lvl);
+   }
+   Check(!p1.Eligible(Catalog.Perk("bow_size")), "weapon size perk stops being offered at max scale 3.0");
+   var invisTestEng = new Engine(weapons, Catalog.Perks, 99, 10);
+   var ip = invisTestEng.Add(1, 0);
+   invisTestEng.Choose(ip, new Card(Kind.Weapon, "Invisibility"));
+   invisTestEng.Choose(ip, new Card(Kind.Perk, "invis_invinc"));
+   for (int lvl = 1; lvl <= 4; lvl++) Check(invisTestEng.Choose(ip, new Card(Kind.Perk, "invis_cd")), "invis_cd pick " + lvl);
+   Check(!ip.Eligible(Catalog.Perk("invis_cd")), "invis_cd stops at 80% cap with Ethereal Form");
    Check(Math.Abs(PerkMath.ReductionMul(Catalog.Perk("bow_cd").ValueAtLevel(5), 0.0) - 0.0) < 1e-9, "5x -20% = 0");
    double cross = PerkMath.Combine(PerkMath.ReductionMul(-40, 0.0), PerkMath.ReductionMul(-80, 0.0));
    Check(Math.Abs(cross - 0.12) < 1e-9, "multiplicative cross-perk stacking (-40% * -80% = 0.12)");

@@ -62,9 +62,20 @@ namespace BoplDraft {
   static readonly FieldInfo MetPlayerF = AccessTools.Field(typeof(MeteorSmash), "player");
   static readonly FieldInfo MetBodyF = AccessTools.Field(typeof(MeteorSmash), "body");
   static readonly FieldInfo MetPhyF = AccessTools.Field(typeof(MeteorSmash), "physics");
+  static readonly FieldInfo MetAbilityF = AccessTools.Field(typeof(MeteorSmash), "ability");
+  static readonly FieldInfo MetStateF = AccessTools.Field(typeof(MeteorSmash), "state");
+  static readonly FieldInfo MetDashUpdF = AccessTools.Field(typeof(MeteorSmash), "updatesPassedInDash");
+  static readonly FieldInfo MetSpriteF = AccessTools.Field(typeof(MeteorSmash), "spriteRen");
+  static readonly FieldInfo MetHitsF = AccessTools.Field(typeof(MeteorSmash), "raycastHits");
+  static readonly FieldInfo MetFtF = AccessTools.Field(typeof(MeteorSmash), "fixTrans");
+  static readonly FieldInfo MetHbF = AccessTools.Field(typeof(MeteorSmash), "hitbox");
+  static readonly FieldInfo MetSmokeF = AccessTools.Field(typeof(MeteorSmash), "smokeParticle");
+  static readonly FieldInfo MetHasEnteredF = AccessTools.Field(typeof(MeteorSmash), "hasEnteredAbility");
   static readonly FieldInfo MetTimePassedF = AccessTools.Field(typeof(MeteorSmash), "timePassed");
   static readonly FieldInfo MetHitGroundF = AccessTools.Field(typeof(MeteorSmash), "hitGround");
   static readonly FieldInfo MetHitLocalF = AccessTools.Field(typeof(MeteorSmash), "HitGroundLocalPosition");
+  static readonly MethodInfo MetExitGroundedM = AccessTools.Method(typeof(MeteorSmash), "ExitAbilityGrounded");
+  static readonly MethodInfo MetExitNoGroundM = AccessTools.Method(typeof(MeteorSmash), "ExitAbilityNoGround");
 
   static readonly FieldInfo PushInfoF = AccessTools.Field(typeof(ControlPlatform), "playerInfo");
   static readonly FieldInfo PushPhyF = AccessTools.Field(typeof(ControlPlatform), "physics");
@@ -233,6 +244,12 @@ namespace BoplDraft {
       ms.timeBeforeDrop = BaseMetDrop[id] / chMul;
      }
     }
+   } else if (wep == "Engine") {
+    var ab = go.GetComponent<AbilityMonoBehaviour>();
+    if (ab != null) {
+     // Detachable Jet Unique: allow casting Engine while mid-air so ability icon is never greyed out!
+     ab.OnlyCastableOnGround = !PerkRuntime.Has(pid, "engine_jetpack");
+    }
    } else if (wep == "Push") {
     var cp = go.GetComponent<ControlPlatform>();
     if (cp != null) {
@@ -280,10 +297,11 @@ namespace BoplDraft {
    if (!Plugin.Active || __instance == null) return true;
    var pre = __instance.GetComponent<PlaceRocketEngine>();
    if (pre == null) return true;
-   var infoF = AccessTools.Field(typeof(PlantObjectOnPlatform), "playerInfo");
-   if (infoF == null) return true;
-   var info = (PlayerInfo)infoF.GetValue(__instance);
+   var ab = __instance.GetComponent<Ability>();
+   if (ab == null) return true;
+   var info = ab.GetPlayerInfo();
    int pid = info.playerId;
+   if (pid <= 0) return true;
    if (!info.isGrounded && PerkRuntime.Has(pid, "engine_jetpack")) {
     var sc = info.slimeController;
     if (sc != null) {
@@ -292,14 +310,13 @@ namespace BoplDraft {
      PerkRuntime.Jetpacks.Add(new JetpackEntry {
       Slime = sc, OwnerId = pid, TimeLeft = dur, Force = force, ExplodeOnEnd = PerkRuntime.Has(pid, "engine_explode")
      });
-     var exitM = AccessTools.Method(typeof(PlantObjectOnPlatform), "ExitAbility", new Type[] { typeof(AbilityExitInfo) });
+     AudioManager.Get().Play("plantObjectOnPlatform");
      var exit = new AbilityExitInfo {
       position = info.position, isGrounded = false, isFacingRight = info.isFacingRight,
       selfImposedVelocity = info.selfImposedVelocity, externalVelocity = info.externalVelocity,
       radius = info.radius, lastSprite = info.EntrySprite
      };
-     var ab = __instance.GetComponent<Ability>();
-     if (ab != null) ab.ExitAbility(exit);
+     ab.ExitAbility(exit);
      return false;
     }
    }
@@ -1112,20 +1129,181 @@ namespace BoplDraft {
   }
 
   // Aimed Meteor Unique: aim smash toward cursor instead of straight downwards!
-  public static void MeteorDashPrefix(MeteorSmash __instance) {
-   if (!Plugin.Active || __instance == null) return;
+  public static bool MeteorDashPrefix(MeteorSmash __instance) {
+   if (!Plugin.Active || __instance == null) return true;
    var info = (PlayerInfo)MetInfoF.GetValue(__instance);
    int pid = info.playerId;
-   if (!PerkRuntime.Has(pid, "meteor_aim")) return;
+   if (!PerkRuntime.Has(pid, "meteor_aim")) return true;
    var player = MetPlayerF.GetValue(__instance) as Player;
    var body = MetBodyF.GetValue(__instance) as PlayerBody;
-   if (player == null || body == null) return;
+   var physics = MetPhyF.GetValue(__instance) as PlayerPhysics;
+   var ab = MetAbilityF != null ? MetAbilityF.GetValue(__instance) as Ability : null;
+   var ft = MetFtF != null ? MetFtF.GetValue(__instance) as FixTransform : null;
+   var hb = MetHbF != null ? MetHbF.GetValue(__instance) as DPhysicsBox : null;
+   var sr = MetSpriteF != null ? MetSpriteF.GetValue(__instance) as SpriteRenderer : null;
+   var hits = MetHitsF != null ? MetHitsF.GetValue(__instance) as List<RaycastInformation> : null;
+   if (player == null || body == null || physics == null || ab == null || ft == null || hb == null || hits == null) return true;
+
    Vec2 aim = Vec2.NormalizedSafe(player.AimVector());
-   if (aim != Vec2.zero) {
-    Fix spd = Fix.Max((Fix)45L, Vec2.Magnitude(body.selfImposedVelocity));
-    body.selfImposedVelocity = aim * spd;
-    body.up = -aim;
+   if (aim == Vec2.zero) aim = Vec2.down;
+
+   Fix timePassed = (Fix)MetTimePassedF.GetValue(__instance);
+   Fix charge01 = Fix.Min(timePassed / Fix.Max((Fix)0.1, __instance.maxHoldTime), Fix.One);
+   Fix fix2 = (charge01 + Fix.One) * (Fix)0.5;
+
+   ab.KillPlayersOnContact = true;
+   if (MetStateF != null) MetStateF.SetValue(__instance, Enum.ToObject(MetStateF.FieldType, 3)); // State.Dash
+   if (MetDashUpdF != null) MetDashUpdF.SetValue(__instance, 0);
+   body.selfImposedVelocity = Vec2.zero;
+   body.externalVelocity = Vec2.zero;
+   if (sr != null) sr.enabled = false;
+   hits.Clear();
+
+   Vec2 startPos = body.position;
+   bool didHit = DetPhysics.Get().RaycastAll(ft.position + aim * physics.radius, aim, (Fix)1000000L, __instance.raycastMask, hits, hb.GetPhysicsParent().instanceId);
+   int wallLayer = LayerMask.NameToLayer("wall");
+   int waterLayer = LayerMask.NameToLayer("Water");
+   bool resolved = false;
+
+   if (didHit) {
+    for (int i = 0; i < hits.Count; i++) {
+     Vec2 nearPos = hits[i].nearPos;
+     if (hits[i].layer == wallLayer) {
+      var ground = hits[i].pp.fixTrans.GetComponent<StickyRoundedRectangle>();
+      Vec2 closestPoint = ground.GetClosestPoint(nearPos);
+      var smoke = MetSmokeF != null ? MetSmokeF.GetValue(__instance) as ParticleSystem : null;
+      if (smoke != null && smoke.transform.parent != null) {
+       smoke.transform.parent.position = (Vector3)closestPoint;
+       float sNum = (1f + (float)charge01 * 0.4f) * Mathf.Min((float)ft.Scale, 1.5f);
+       smoke.transform.localScale = new Vector3(sNum, sNum, 1f);
+       if (smoke.transform.childCount > 0) smoke.transform.GetChild(0).localScale = new Vector3(sNum, sNum, 1f);
+       smoke.Play();
+      }
+      body.position = nearPos;
+      Fix localPos = ground.LocalPlayerPosFromPos(closestPoint, physics.radius);
+      if (MetHitLocalF != null) MetHitLocalF.SetValue(__instance, localPos);
+      if (MetHitGroundF != null) MetHitGroundF.SetValue(__instance, ground);
+      ground.GetGroundBody().AddForceAtPosition(aim * __instance.groundForce * fix2, nearPos);
+      var sp = ground.GetComponent<ShakablePlatform>();
+      if (timePassed > __instance.timeBeforeDrop) {
+       ground.DropAllAttachedPlayers(info.playerId, __instance.playerPushForce * timePassed);
+       if (sp != null) sp.AddShake(__instance.shakeDuration, __instance.shakeStr, 100, null, __instance.spinCurve);
+      } else if (sp != null) {
+       sp.AddShake(__instance.shakeDuration, __instance.shakeStr / (Fix)3L, 0, null, __instance.spinCurve);
+      }
+      var shockwave = FixTransform.InstantiateFixed(__instance.ShockwavePrefab, nearPos);
+      shockwave.SetPlayerId(info.playerId);
+      shockwave.AddObjectToIgnore(ground.gameObject.GetInstanceID());
+      shockwave.platformForce *= fix2;
+      shockwave.defaultForce *= fix2;
+      SpawnAimedMeteorSmear(__instance, ab, ft, sr, info.playerId, startPos, nearPos, aim);
+      body.position = ground.PositionFromLocalPlayerPos(localPos, physics.radius);
+      physics.AttachToGround(ground, ft.position);
+      AudioManager.Get().Play("meteor_dash");
+      if (MetExitGroundedM != null) MetExitGroundedM.Invoke(__instance, null);
+      resolved = true;
+      break;
+     }
+     if (hits[i].layer == waterLayer) {
+      body.position = nearPos + aim * (Fix)4L;
+      __instance.transform.position = (Vector3)body.position;
+      SpawnAimedMeteorSmear(__instance, ab, ft, sr, info.playerId, startPos, nearPos, aim);
+      AudioManager.Get().Play("dash");
+      if (MetExitNoGroundM != null) MetExitNoGroundM.Invoke(__instance, null);
+      resolved = true;
+      break;
+     }
+     // Hit player or item along aimed ray!
+     body.position = nearPos;
+     Box physicsBox = hb.physicsBox;
+     physicsBox.center = nearPos;
+     CollisionInformation colA = new CollisionInformation {
+      collider = physicsBox,
+      colliderImpactVelocity = aim * (Fix)50L,
+      colliderPP = hb.pp,
+      contactPoint = nearPos,
+      layer = __instance.gameObject.layer,
+      normal = -aim,
+      penetration = (Fix)0.1,
+      pp = hits[i].pp
+     };
+     hits[i].pp.collisionCallback.OnCollide(colA);
+     Circle circle = new Circle { center = nearPos, layer = hits[i].layer, radius = Fix.One };
+     CollisionInformation colB = new CollisionInformation {
+      collider = circle,
+      colliderImpactVelocity = Vec2.zero,
+      colliderPP = hits[i].pp,
+      contactPoint = nearPos,
+      layer = hits[i].layer,
+      normal = -aim,
+      penetration = (Fix)0.1,
+      pp = hb.pp
+     };
+     hb.OnCollide(colB);
+     if (MetHasEnteredF != null && !(bool)MetHasEnteredF.GetValue(__instance)) {
+      AudioManager.Get().Play("dash");
+      SpawnAimedMeteorSmear(__instance, ab, ft, sr, info.playerId, startPos, nearPos, aim);
+      resolved = true;
+      break;
+     }
+    }
    }
+
+   if (!resolved) {
+    // Nothing solid along aimed direction (e.g. aiming up/sideways into open air): rocket forward along aim!
+    Vec2 dest = startPos + aim * (Fix)13L;
+    if (dest.y < SceneBounds.WaterHeight) dest.y = SceneBounds.WaterHeight;
+    SpawnAimedMeteorSmear(__instance, ab, ft, sr, info.playerId, startPos, dest, aim);
+    body.position = dest;
+    __instance.transform.position = (Vector3)dest;
+    body.selfImposedVelocity = aim * (Fix)28L;
+    body.externalVelocity = Vec2.zero;
+    AudioManager.Get().Play("dash");
+    if (MetExitNoGroundM != null) MetExitNoGroundM.Invoke(__instance, null);
+   }
+   return false;
+  }
+
+  static void SpawnAimedMeteorSmear(MeteorSmash ms, Ability ab, FixTransform ft, SpriteRenderer sr, int pid, Vec2 from, Vec2 to, Vec2 aim) {
+   try {
+    if (ms.SmearFramePrefab == null) return;
+    GameObject go = FixTransform.InstantiateFixed(ms.SmearFramePrefab, to);
+    var smearSr = go.GetComponent<SpriteRenderer>();
+    var box = go.GetComponent<DPhysicsBox>();
+    var smearFt = go.GetComponent<FixTransform>();
+    if (box != null) {
+     box.ManualInit();
+     if (ab.GetSlimeController() != null && ab.GetSlimeController().GetPlayerCollision() != null)
+      ab.GetSlimeController().GetPlayerCollision().IgnoreCollider(box, PlayerCollision.IgnoreColliderInd.meteor);
+     if (ab.GetPlayerCollision() != null)
+      ab.GetPlayerCollision().IgnoreCollider(box, PlayerCollision.IgnoreColliderInd.meteor);
+    }
+    Vec2 vec = to - from;
+    Fix dist = Vec2.Magnitude(vec);
+    if (box != null && smearFt != null) {
+     Fix rot = Tools.GetRotationFromDirection(-aim, Vec2.up);
+     smearFt.rotation = rot;
+     Vec2 ext = box.CalcExtents();
+     Fix origY = Fix.Max((Fix)0.1, ext.y);
+     ext.y = Fix.Max((Fix)0.5, dist * (Fix)0.5);
+     ext.x *= ft.Scale;
+     box.SetExtents(ext);
+     Vec2 off = smearFt.offset;
+     off.y *= ext.y / origY;
+     smearFt.offset = off;
+     float yScale = ((Vector2)vec).magnitude / (float)origY;
+     go.transform.localScale = new Vector3((float)ft.Scale, yScale, 1f);
+     go.transform.rotation = Quaternion.Euler(0f, 0f, (float)rot * 57.29578f);
+     if (smearSr != null && sr != null && sr.material != null) {
+      smearSr.material.SetVector("_Scale", new Vector4(1f, yScale * (float)ms.smearScaling, 1f));
+      smearSr.material.SetColor("_ShadowColor", sr.material.GetColor("_ShadowColor"));
+      smearSr.material.SetColor("_MainColor", sr.material.GetColor("_MainColor"));
+      smearSr.material.SetColor("_ReflectionColour", sr.material.GetColor("_ReflectionColour"));
+     }
+    }
+    var exp = go.GetComponent<Explosion>();
+    if (exp != null) exp.PlayerOwnerId = pid;
+   } catch { }
   }
 
   // Tectonic Spike Unique & Crater Radius Common (+20%/tier AoE)

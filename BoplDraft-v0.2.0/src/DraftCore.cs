@@ -136,8 +136,33 @@ namespace BoplDraft {
   public bool Eligible(PerkDef p) {
    if (p == null || !p.Enabled) return false;
    if (p.Weapon != null && !Equipped(p.Weapon)) return false;
-   if (Level(p.Id) >= p.EffectiveMaxTier()) return false;
+   int curLvl = Level(p.Id);
+   if (curLvl >= p.EffectiveMaxTier()) return false;
    if (HasExclusiveConflict(p)) return false;
+
+   // Stop offering weapon size perks once max scale limit (3.0, i.e. +5 growth stages from base 1.0) is reached!
+   if (p.Rarity == Rarity.Common && p.Unit == "stage" && p.Values[0] > 0.0) {
+    double curStages = curLvl * p.Values[0];
+    if (1.0 + 0.4 * curStages >= 3.0 - 1e-6) return false;
+   }
+
+   // Stop offering weapon cooldown reduction perks once 100% reduction (or 80% cap with Ethereal Form) is reached!
+   if (p.Rarity == Rarity.Common && p.Unit == "%" && p.Values[0] < 0.0 && p.Id.EndsWith("_cd", StringComparison.OrdinalIgnoreCase)) {
+    double curRed = Math.Abs(p.ValueAtLevel(curLvl));
+    double cap = 100.0;
+    if (String.Equals(p.Id, "invis_cd", StringComparison.OrdinalIgnoreCase) && Level("invis_invinc") > 0) {
+     var invDef = Catalog.Perk("invis_invinc");
+     cap = invDef != null ? Math.Abs(invDef.Val(0)) : 80.0;
+    }
+    if (curRed >= cap - 1e-6) return false;
+    // If Focused Loadout already grants >=100% global cooldown reduction, weapon cooldown perks do nothing further
+    int lessSlotLvl = Level("gen_less_slot");
+    if (lessSlotLvl > 0) {
+     var lsDef = Catalog.Perk("gen_less_slot");
+     if (lsDef != null && Math.Abs(lsDef.ValueAtLevel(lessSlotLvl)) >= 100.0 - 1e-6) return false;
+    }
+   }
+
    return true;
   }
  }
@@ -502,12 +527,15 @@ namespace BoplDraft {
     }
    }
    Scores.Clear();
+   int maxLoadedScore = 0;
    foreach (var b in Builds.Values) {
     int sc;
     if (teamScoreMap.TryGetValue(b.Team, out sc)) Scores[b.Team] = sc;
     else if (save.Scores.TryGetValue(b.Team, out sc)) Scores[b.Team] = Math.Max(0, sc);
     else if (!Scores.ContainsKey(b.Team)) Scores[b.Team] = 0;
+    if (Scores[b.Team] > maxLoadedScore) maxLoadedScore = Scores[b.Team];
    }
+   if (maxLoadedScore >= Goal) Goal = maxLoadedScore + 1;
 
    for (int i = 0; i < paired.Count; i++) {
     var target = paired[i].Key;

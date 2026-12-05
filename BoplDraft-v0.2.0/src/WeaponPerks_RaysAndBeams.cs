@@ -25,8 +25,9 @@ namespace BoplDraft {
   static readonly FieldInfo BeamBodyF = AccessTools.Field(typeof(Beam), "body");
   static readonly FieldInfo BeamPhysicsF = AccessTools.Field(typeof(Beam), "physics");
   static readonly FieldInfo BeamStaffDirF = AccessTools.Field(typeof(Beam), "staffDir");
-  static readonly FieldInfo BeamTimeEnterF = AccessTools.Field(typeof(Beam), "timeSinceEnter");
-  static readonly FieldInfo BeamTimeStartF = AccessTools.Field(typeof(Beam), "timeSinceBeamStart");
+  static readonly FieldInfo BeamStateF = AccessTools.Field(typeof(Beam), "state");
+  static readonly FieldInfo BeamAnimatorF = AccessTools.Field(typeof(Beam), "animator");
+  static readonly FieldInfo BeamOrbEffectF = AccessTools.Field(typeof(Beam), "orbEffect");
 
   static readonly FieldInfo DetBeamsThisFrameF = AccessTools.Field(typeof(DetPhysics), "beamsThisFrame");
   static readonly FieldInfo DetBeamBodiesF = AccessTools.Field(typeof(DetPhysics), "beamBodies");
@@ -45,6 +46,7 @@ namespace BoplDraft {
 
   static int currentRayShooterId = -1;
   static string currentRayWeapon = null;
+  static ShootQuantum currentQuantumShooter = null;
   static bool insideModRay;
   static bool emittingChildBeam;
 
@@ -241,6 +243,7 @@ namespace BoplDraft {
    if (!insideModRay) {
     currentRayShooterId = -1;
     currentRayWeapon = null;
+    currentQuantumShooter = null;
    }
   }
 
@@ -266,18 +269,21 @@ namespace BoplDraft {
    if (surfBounces <= 0 && edgeBounces <= 0 && !autoAim) {
     currentRayShooterId = pid;
     currentRayWeapon = "Blink Gun";
+    currentQuantumShooter = __instance;
     return true;
    }
 
    insideModRay = true;
    currentRayShooterId = pid;
    currentRayWeapon = "Blink Gun";
+   currentQuantumShooter = __instance;
    try {
     RunMultiBounceBlink(__instance, __0, Vec2.NormalizedSafe(__1), ref __2, pid, surfBounces, edgeBounces, autoAim);
    } finally {
     insideModRay = false;
     currentRayShooterId = -1;
     currentRayWeapon = null;
+    currentQuantumShooter = null;
    }
    return false;
   }
@@ -453,20 +459,70 @@ namespace BoplDraft {
     state.TargetBuildId = effectiveTargetBuildId;
     state.TimeRemaining = duration;
 
-    // Swap shooter's color & weapons on all live SlimeControllers owned by shooter
+    // Swap shooter's color, position, & weapons!
+    // CRITICAL: While firing Blink Gun, the shooter's SlimeController is inactive (inside ShootQuantum Ability),
+    // so we MUST teleport the active ShootQuantum PlayerBody AND find inactive SlimeControllers via FindObjectsOfTypeAll!
     shooter.Color = copyMat;
     var victimBuild = PerkRuntime.EffectiveBuild(victimId);
-    var slimes = UObj.FindObjectsOfType<SlimeController>();
-    for (int i = 0; i < slimes.Length; i++) {
-     var sc = slimes[i];
-     if (sc == null || sc.IsDestroyed || sc.playerNumber != shooterId) continue;
-     if (sc.gameObject.activeInHierarchy && victimPos != Vec2.zero) {
-      if (sc.playerPhysics != null && sc.playerPhysics.IsGrounded()) sc.playerPhysics.UnGround(true, false);
-      sc.body.position = victimPos;
-      sc.body.selfImposedVelocity = Vec2.zero;
-      sc.body.externalVelocity = Vec2.zero;
+    List<string> targetWeapons = victimBuild != null ? new List<string>(victimBuild.Weapons) : null;
+    if (targetWeapons != null) {
+     shooter.Abilities = new List<GameObject>();
+     shooter.AbilityIcons = new List<Sprite>();
+     for (int w = 0; w < targetWeapons.Count && w < 3; w++) {
+      NamedSprite ns;
+      if (Plugin.Native.TryGetValue(targetWeapons[w], out ns) && ns.associatedGameObject != null) {
+       shooter.Abilities.Add(ns.associatedGameObject);
+       shooter.AbilityIcons.Add(ns.sprite);
+      }
      }
-     ApplyImpersonatedLoadoutToSlime(sc, shooterId, copyMat, victimBuild != null ? victimBuild.Weapons : null);
+    }
+
+    GameObject activeShooterGo = null;
+    SlimeController activeSlime = null;
+    if (currentQuantumShooter != null) {
+     activeShooterGo = currentQuantumShooter.gameObject;
+     var ab = activeShooterGo.GetComponent<Ability>();
+     if (ab != null) activeSlime = ab.GetSlimeController();
+     if (victimPos != Vec2.zero) {
+      var abPhy = activeShooterGo.GetComponent<PlayerPhysics>();
+      var abBody = activeShooterGo.GetComponent<PlayerBody>();
+      if (abPhy != null && abPhy.IsGrounded()) abPhy.UnGround(true, false);
+      if (abBody != null) {
+       abBody.position = victimPos;
+       abBody.selfImposedVelocity = Vec2.zero;
+       abBody.externalVelocity = Vec2.zero;
+       if (abBody.fixtrans != null) abBody.fixtrans.position = victimPos;
+      }
+     }
+     var abSr = activeShooterGo.GetComponent<SpriteRenderer>();
+     if (abSr != null && copyMat != null) abSr.material = copyMat;
+    }
+
+    var allSlimes = Resources.FindObjectsOfTypeAll<SlimeController>();
+    var processed = new HashSet<int>();
+    for (int i = 0; i < allSlimes.Length; i++) {
+     var sc = allSlimes[i];
+     if (sc == null || sc.IsDestroyed || !sc.gameObject.scene.IsValid() || sc.playerNumber != shooterId) continue;
+     if (!processed.Add(sc.GetInstanceID())) continue;
+     if (victimPos != Vec2.zero) {
+      if (sc.playerPhysics != null && sc.playerPhysics.IsGrounded()) sc.playerPhysics.UnGround(true, false);
+      if (sc.body != null) {
+       sc.body.position = victimPos;
+       sc.body.selfImposedVelocity = Vec2.zero;
+       sc.body.externalVelocity = Vec2.zero;
+       if (sc.body.fixtrans != null) sc.body.fixtrans.position = victimPos;
+      }
+     }
+     ApplyImpersonatedLoadoutToSlime(sc, shooterId, copyMat, targetWeapons, activeShooterGo);
+    }
+    if (activeSlime != null && !activeSlime.IsDestroyed && processed.Add(activeSlime.GetInstanceID())) {
+     if (victimPos != Vec2.zero && activeSlime.body != null) {
+      if (activeSlime.playerPhysics != null && activeSlime.playerPhysics.IsGrounded()) activeSlime.playerPhysics.UnGround(true, false);
+      activeSlime.body.position = victimPos;
+      activeSlime.body.selfImposedVelocity = Vec2.zero;
+      activeSlime.body.externalVelocity = Vec2.zero;
+     }
+     ApplyImpersonatedLoadoutToSlime(activeSlime, shooterId, copyMat, targetWeapons, activeShooterGo);
     }
    } catch (Exception e) { Plugin.Diagnostic("StartImpersonation error: " + e.Message); }
   }
@@ -476,20 +532,28 @@ namespace BoplDraft {
    if (!PerkRuntime.ActiveImpersonations.TryGetValue(pid, out state)) return;
    var targetBuild = Plugin.Match != null && Plugin.Match.Builds.ContainsKey(state.TargetBuildId) ? Plugin.Match.Builds[state.TargetBuildId] : null;
    var p = PlayerHandler.Get().GetPlayer(pid);
-   if (p != null) ApplyImpersonatedLoadoutToSlime(clone, pid, p.Color, targetBuild != null ? targetBuild.Weapons : null);
+   if (p != null) ApplyImpersonatedLoadoutToSlime(clone, pid, p.Color, targetBuild != null ? targetBuild.Weapons : null, null);
   }
 
-  static void ApplyImpersonatedLoadoutToSlime(SlimeController sc, int pid, Material mat, List<string> weaponNames) {
+  static void ApplyImpersonatedLoadoutToSlime(SlimeController sc, int pid, Material mat, List<string> weaponNames, GameObject keepAliveAbilityGo) {
    if (sc == null || sc.IsDestroyed) return;
    var sr = sc.GetPlayerSprite();
    if (sr != null && mat != null) sr.material = mat;
    if (weaponNames == null) return;
-   // Rebuild active abilities cleanly
+   // Rebuild active abilities cleanly WITHOUT destroying an ability GameObject currently mid-execution!
    if (sc.abilities != null) {
     for (int i = 0; i < sc.abilities.Count; i++) {
-     if (sc.abilities[i] != null && !sc.abilities[i].IsDestroyed) Updater.DestroyFix(sc.abilities[i].gameObject);
+     var oldAb = sc.abilities[i];
+     if (oldAb != null && !oldAb.IsDestroyed && oldAb.gameObject != keepAliveAbilityGo && !oldAb.gameObject.activeInHierarchy) {
+      Updater.DestroyFix(oldAb.gameObject);
+     }
     }
     sc.abilities.Clear();
+   }
+   if (sc.AbilityReadyIndicators != null) {
+    for (int i = 0; i < sc.AbilityReadyIndicators.Length; i++) {
+     if (sc.AbilityReadyIndicators[i] != null) sc.AbilityReadyIndicators[i].gameObject.SetActive(false);
+    }
    }
    for (int i = 0; i < weaponNames.Count && i < 3; i++) {
     NamedSprite ns;
@@ -501,7 +565,7 @@ namespace BoplDraft {
     sc.abilities.Add(amb);
     if (sc.AbilityReadyIndicators != null && i < sc.AbilityReadyIndicators.Length && sc.AbilityReadyIndicators[i] != null) {
      sc.AbilityReadyIndicators[i].SetSprite(ns.sprite);
-     sc.AbilityReadyIndicators[i].gameObject.SetActive(true);
+     sc.AbilityReadyIndicators[i].gameObject.SetActive(sc.gameObject.activeInHierarchy);
     }
     PerkRuntime.RegisterAbilityBinding(go, pid, weaponNames[i]);
     GeneralPerks.ApplyStaticAbilityPerks(go, pid, weaponNames[i]);
@@ -516,12 +580,16 @@ namespace BoplDraft {
    PerkRuntime.ActiveImpersonations.Remove(shooterId);
    try {
     var p = PlayerHandler.Get() != null ? PlayerHandler.Get().GetPlayer(shooterId) : null;
-    if (p != null && state.OriginalMaterial != null) p.Color = state.OriginalMaterial;
-    var slimes = UObj.FindObjectsOfType<SlimeController>();
+    if (p != null) {
+     if (state.OriginalMaterial != null) p.Color = state.OriginalMaterial;
+     if (state.OriginalAbilityPrefabs != null) p.Abilities = new List<GameObject>(state.OriginalAbilityPrefabs);
+     if (state.OriginalAbilityIcons != null) p.AbilityIcons = new List<Sprite>(state.OriginalAbilityIcons);
+    }
+    var slimes = Resources.FindObjectsOfTypeAll<SlimeController>();
     for (int i = 0; i < slimes.Length; i++) {
      var sc = slimes[i];
-     if (sc == null || sc.IsDestroyed || sc.playerNumber != shooterId) continue;
-     ApplyImpersonatedLoadoutToSlime(sc, shooterId, state.OriginalMaterial, state.OriginalWeaponNames);
+     if (sc == null || sc.IsDestroyed || !sc.gameObject.scene.IsValid() || sc.playerNumber != shooterId) continue;
+     ApplyImpersonatedLoadoutToSlime(sc, shooterId, state.OriginalMaterial, state.OriginalWeaponNames, null);
     }
    } catch (Exception e) { Plugin.Diagnostic("RevertImpersonation error: " + e.Message); }
   }
@@ -833,7 +901,9 @@ namespace BoplDraft {
    var info = (PlayerInfo)BeamInfoF.GetValue(__instance);
    int pid = info.playerId;
    ApplyStatic(__instance.gameObject, pid, "Beam");
-   PerkRuntime.BeamLockedAim.Remove(__instance.GetInstanceID());
+   int bid = __instance.GetInstanceID();
+   PerkRuntime.BeamLockedAim.Remove(bid);
+   PerkRuntime.BeamChargeAccum[bid] = Fix.Zero;
   }
 
   public static void BeamUpdatePrefix(Beam __instance, Fix __0) {
@@ -841,14 +911,30 @@ namespace BoplDraft {
    var info = (PlayerInfo)BeamInfoF.GetValue(__instance);
    int pid = info.playerId;
 
-   // Quick Charge Common (+25%/tier channeling speed): advance timeSinceEnter faster before beam starts
+   // Quick Charge Common (+25%/tier channeling speed): Beam charge is driven by SpriteAnimator("enter"/"enterUp"/"enterAir")!
+   // Advance animator & orbEffect extra deterministic frames while BeamState == enter (0).
    Fix chMul = PerkRuntime.IncreaseFix(pid, "beam_channel");
-   if (chMul > Fix.One && BeamTimeEnterF != null && BeamTimeStartF != null) {
-    Fix tStart = (Fix)BeamTimeStartF.GetValue(__instance);
-    if (tStart <= Fix.Zero) {
-     Fix dt = GameTime.FixedDeltaTime(pid, __0);
-     Fix cur = (Fix)BeamTimeEnterF.GetValue(__instance);
-     BeamTimeEnterF.SetValue(__instance, cur + dt * (chMul - Fix.One));
+   if (chMul > Fix.One && BeamStateF != null && BeamAnimatorF != null && !GameTime.IsTimeStoppedFor(pid)) {
+    int st = Convert.ToInt32(BeamStateF.GetValue(__instance));
+    if (st == 0) {
+     int bid = __instance.GetInstanceID();
+     Fix acc;
+     PerkRuntime.BeamChargeAccum.TryGetValue(bid, out acc);
+     acc += (chMul - Fix.One);
+     var anim = BeamAnimatorF.GetValue(__instance) as SpriteAnimator;
+     var orb = BeamOrbEffectF != null ? BeamOrbEffectF.GetValue(__instance) as SpriteAnimator : null;
+     int guard = 0;
+     while (acc >= Fix.One && guard < 12) {
+      acc -= Fix.One;
+      guard++;
+      if (anim != null) anim.UpdateAnimations();
+      if (orb != null) orb.UpdateAnimations();
+      if (Convert.ToInt32(BeamStateF.GetValue(__instance)) != 0) {
+       acc = Fix.Zero;
+       break;
+      }
+     }
+     PerkRuntime.BeamChargeAccum[bid] = acc;
     }
    }
 

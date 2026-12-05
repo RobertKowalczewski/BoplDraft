@@ -62,10 +62,12 @@ namespace BoplDraft {
   public Missile Missile;
   public BoplBody Body;
   public int OwnerId;
+  public int AbilitySlot;
   public Fix TurnSpeed;
   public Fix Accel;
   public Fix MinSpeed;
   public bool Steering;
+  public int SpawnTick;
  }
 
  internal sealed class WinchZipEntry {
@@ -104,6 +106,12 @@ namespace BoplDraft {
   public static readonly Dictionary<int, Fix> DashGravityMult = new Dictionary<int, Fix>();
   public static readonly Dictionary<int, int> DashSecondCharge = new Dictionary<int, int>();
   public static readonly Dictionary<int, Fix> DashSecondWindow = new Dictionary<int, Fix>();
+  public static readonly Dictionary<int, int> DashNeedsButtonRelease = new Dictionary<int, int>();
+  public static readonly Dictionary<int, Fix> BeamChargeAccum = new Dictionary<int, Fix>();
+  public static readonly Dictionary<int, int> MissileOwnerSafeUntilTick = new Dictionary<int, int>();
+  public static readonly Dictionary<int, int> ChaosShrapnelSafeUntilTick = new Dictionary<int, int>();
+  public static readonly Dictionary<int, Fix> MissilePhaseOrigInvMass = new Dictionary<int, Fix>();
+  public static readonly HashSet<int> ZeroGBoulders = new HashSet<int>();
   public static readonly Dictionary<int, int> BlackHoleCastsUsed = new Dictionary<int, int>();
   public static readonly Dictionary<int, Fix> TemporaryReviveInvis = new Dictionary<int, Fix>();
   public static readonly Dictionary<int, int> GrenadeRecursionDepth = new Dictionary<int, int>();
@@ -286,6 +294,12 @@ namespace BoplDraft {
    DashGravityMult.Clear();
    DashSecondCharge.Clear();
    DashSecondWindow.Clear();
+   DashNeedsButtonRelease.Clear();
+   BeamChargeAccum.Clear();
+   MissileOwnerSafeUntilTick.Clear();
+   ChaosShrapnelSafeUntilTick.Clear();
+   MissilePhaseOrigInvMass.Clear();
+   ZeroGBoulders.Clear();
    BlackHoleCastsUsed.Clear();
    TemporaryReviveInvis.Clear();
    GrenadeRecursionDepth.Clear();
@@ -1057,6 +1071,30 @@ namespace BoplDraft {
    }
   }
 
+  public static Vec2 SteerVectorSmooth(Vec2 curDir, Vec2 targetDir, Fix maxTurnAngle) {
+   Vec2 cur = Vec2.NormalizedSafe(curDir);
+   Vec2 tgt = Vec2.NormalizedSafe(targetDir);
+   if (cur == Vec2.zero) return tgt;
+   if (tgt == Vec2.zero || maxTurnAngle <= Fix.Zero) return cur;
+   Fix dot = Vec2.Dot(cur, tgt);
+   Fix cross = Vec2.Cross(cur, tgt);
+   if (dot >= Fix.Zero) {
+    if (maxTurnAngle >= Fix.PiOver2) return tgt;
+    Fix sinMax = Fix.Sin(maxTurnAngle);
+    if (Fix.Abs(cross) <= sinMax) return tgt;
+   }
+   Fix signedStep = cross >= Fix.Zero ? maxTurnAngle : -maxTurnAngle;
+   return Vec2.NormalizedSafe(Vec2.ComplexMul(new Vec2(signedStep), cur));
+  }
+
+  public static bool IsMissileRemotelyControlled(int missileInstanceId) {
+   for (int i = 0; i < RemoteMissiles.Count; i++) {
+    var rm = RemoteMissiles[i];
+    if (rm.Steering && rm.Missile != null && !rm.Missile.IsDestroyed && rm.Missile.GetInstanceID() == missileInstanceId) return true;
+   }
+   return false;
+  }
+
   static void TickRemoteMissiles(Fix dt) {
    if (GameTime.IsTimeStopped()) return;
    for (int i = RemoteMissiles.Count - 1; i >= 0; i--) {
@@ -1066,19 +1104,40 @@ namespace BoplDraft {
      continue;
     }
     var p = PlayerHandler.Get() != null ? PlayerHandler.Get().GetPlayer(rm.OwnerId) : null;
-    if (p == null || !p.IsAlive) { RemoteMissiles.RemoveAt(i); continue; }
-    // Steer using AimVector (mouse or right stick on 2-stick controller) while character moves freely!
-    Vec2 aim = p.AimVector();
-    if (Vec2.SqrMagnitude(aim) > (Fix)0.04) {
-     Vec2 targetDir = Vec2.NormalizedSafe(aim);
-     Vec2 curDir = rm.Body.up;
-     Fix cross = Vec2.Cross(curDir, targetDir);
-     Fix maxTurn = rm.TurnSpeed * dt * (Fix)0.04;
-     Fix angle = Fix.Clamp(cross * (Fix)2L, -maxTurn, maxTurn);
-     Vec2 nextDir = Vec2.NormalizedSafe(Vec2.ComplexMul(curDir, new Vec2(angle)));
-     rm.Body.up = nextDir;
-     Fix spd = Fix.Max(rm.MinSpeed, Vec2.Magnitude(rm.Body.velocity));
-     rm.Body.velocity = nextDir * spd;
+    if (p == null || !p.IsAlive) {
+     rm.Steering = false;
+     RemoteMissiles.RemoveAt(i);
+     continue;
+    }
+    // Release missile control when player lets go of the Missile ability button (with brief 6-tick launch grace)
+    bool btnDown = rm.AbilitySlot >= 0 && p.AbilityButtonIsDown(rm.AbilitySlot);
+    if (!btnDown && Updater.SimulationTicks - rm.SpawnTick >= 6) {
+     rm.Steering = false;
+     WeaponPerks_Projectiles.TryTriggerMirvSplit(rm.Missile, rm.Body, rm.OwnerId);
+     RemoteMissiles.RemoveAt(i);
+     continue;
+    }
+    // Keep missile stabilized while remotely steered so Missile.UpdateSim doesn't trigger instability after 3 ticks!
+    rm.Missile.Stabilize();
+    Vec2 desired;
+    if (p.UsesKeyboardAndMouse) {
+     desired = Vec2.NormalizedSafe((Vec2)p.mouseWorldPos - rm.Body.position);
+    } else {
+     desired = Vec2.NormalizedSafe(p.AimVector());
+    }
+    if (desired != Vec2.zero) {
+     Fix step = GameTime.FixedDeltaTime(rm.OwnerId, dt) * rm.TurnSpeed;
+     Vec2 curDir = Vec2.NormalizedSafe(rm.Body.velocity);
+     if (curDir == Vec2.zero) curDir = rm.Body.up;
+     Vec2 nextDir = SteerVectorSmooth(curDir, desired, step);
+     if (nextDir != Vec2.zero) {
+      if (Fix.Abs(Vec2.Dot(desired, rm.Body.up)) < (Fix)0.8) {
+       rm.Missile.SteerAnimation(Vec2.Cross(desired, rm.Body.up) < Fix.Zero);
+      }
+      rm.Body.up = nextDir;
+      Fix spd = Fix.Max(rm.MinSpeed, Vec2.Magnitude(rm.Body.velocity));
+      rm.Body.velocity = nextDir * spd;
+     }
     }
    }
   }

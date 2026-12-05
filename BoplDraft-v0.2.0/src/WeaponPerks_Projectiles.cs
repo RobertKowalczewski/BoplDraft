@@ -27,9 +27,11 @@ namespace BoplDraft {
   static readonly FieldInfo SparkPlayerF = AccessTools.Field(typeof(SparkShot), "player");
   static readonly FieldInfo SparkBodyF = AccessTools.Field(typeof(SparkShot), "sparkBody");
   static readonly FieldInfo SparkMissileF = AccessTools.Field(typeof(SparkShot), "missile");
+  static readonly FieldInfo SparkStateF = AccessTools.Field(typeof(SparkShot), "state");
   static readonly MethodInfo SparkFinishM = AccessTools.Method(typeof(SparkShot), "Finish");
 
   static readonly FieldInfo MissileFixTransF = AccessTools.Field(typeof(Missile), "fixTrans");
+  static readonly FieldInfo MissileBodyF = AccessTools.Field(typeof(Missile), "body");
 
   static readonly FieldInfo MineStateF = AccessTools.Field(typeof(Mine), "state");
   static readonly FieldInfo MineBodyF = AccessTools.Field(typeof(Mine), "body");
@@ -68,7 +70,7 @@ namespace BoplDraft {
 
    // Grenade
    h.Patch(AccessTools.Method(typeof(GrenadeExplode), "Detonate"), new HarmonyMethod(typeof(WeaponPerks_Projectiles), "GrenadeDetonatePrefix"), new HarmonyMethod(typeof(WeaponPerks_Projectiles), "GrenadeDetonatePostfix"));
-   h.Patch(AccessTools.Method(typeof(GrenadeExplode), "OnCollide"), null, new HarmonyMethod(typeof(WeaponPerks_Projectiles), "GrenadeCollidePostfix"));
+   h.Patch(AccessTools.Method(typeof(GrenadeExplode), "OnCollide"), new HarmonyMethod(typeof(WeaponPerks_Projectiles), "GrenadeCollidePrefix"), new HarmonyMethod(typeof(WeaponPerks_Projectiles), "GrenadeCollidePostfix"));
 
    // Smoke
    h.Patch(AccessTools.Method(typeof(SmokeGrenadeExplode2), "SpawnCloud"), new HarmonyMethod(typeof(WeaponPerks_Projectiles), "SmokeSpawnCloudPrefix"), null);
@@ -79,7 +81,7 @@ namespace BoplDraft {
 
    // Missile / SparkShot
    h.Patch(AccessTools.Method(typeof(SparkShot), "Fire"), null, new HarmonyMethod(typeof(WeaponPerks_Projectiles), "SparkFirePostfix"));
-   h.Patch(AccessTools.Method(typeof(SparkShot), "UpdateSim"), new HarmonyMethod(typeof(WeaponPerks_Projectiles), "SparkUpdatePrefix"), null);
+   h.Patch(AccessTools.Method(typeof(SparkShot), "UpdateSim"), new HarmonyMethod(typeof(WeaponPerks_Projectiles), "SparkUpdatePrefix"), new HarmonyMethod(typeof(WeaponPerks_Projectiles), "SparkUpdatePostfix"));
    h.Patch(AccessTools.Method(typeof(SparkShot), "Finish"), new HarmonyMethod(typeof(WeaponPerks_Projectiles), "SparkFinishPrefix"), null);
    h.Patch(AccessTools.Method(typeof(Missile), "OnCollide"), new HarmonyMethod(typeof(WeaponPerks_Projectiles), "MissileCollidePrefix"), null);
    h.Patch(AccessTools.Method(typeof(Missile), "UpdateSim"), null, new HarmonyMethod(typeof(WeaponPerks_Projectiles), "MissileUpdatePostfix"));
@@ -305,8 +307,10 @@ namespace BoplDraft {
    pendingExplosionOwner = -1;
    pendingExplosionSource = null;
    if (!Plugin.Active || __instance == null || owner <= 0) return;
+   // Ensure ONLY true Grenade explosions trigger Chaos Shrapnel (never Smoke or non-grenade objects!)
+   if (__instance.GetComponent<Grenade>() == null || __instance.GetComponent<SmokeGrenadeExplode2>() != null) return;
 
-   // Chaos Shrapnel Unique: shoot 3 random projectiles in random directions (Grenade in pool, recursion cap 8!)
+   // Chaos Shrapnel Unique: launch evenly spaced random projectiles far enough out + brief immunity from parent blast & siblings!
    if (PerkRuntime.Has(owner, "grenade_cluster")) {
     int depth;
     PerkRuntime.GrenadeRecursionDepth.TryGetValue(__instance.gameObject.GetInstanceID(), out depth);
@@ -314,19 +318,27 @@ namespace BoplDraft {
     var def = Catalog.Perk("grenade_cluster");
     if (def != null && def.Val(1) > 0) maxRec = (int)Math.Round(def.Val(1));
     int count = def != null && def.Val(0) > 0 ? (int)Math.Round(def.Val(0)) : 3;
-    if (depth < maxRec) {
+    if (depth < maxRec && count > 0) {
      var ft = __instance.GetComponent<FixTransform>();
      Vec2 origin = ft != null ? ft.position : Vec2.zero;
+     Fix baseScale = ft != null ? Fix.Max(Fix.One, ft.Scale) : Fix.One;
+     Fix expMul = PerkRuntime.IncreaseFix(owner, "grenade_exp_size");
+     Fix spawnDist = (Fix)2.6 * Fix.Min((Fix)2.5, baseScale * Fix.Sqrt(expMul));
+     Fix baseAng = Updater.RandomFix(Fix.Zero, Fix.PiTimes2);
+     Fix stepAng = Fix.PiTimes2 / (Fix)count;
+     int safeUntil = Updater.SimulationTicks + 16;
      for (int i = 0; i < count; i++) {
-      Vec2 randDir = Updater.RandomUnitVector();
-      if (randDir == Vec2.zero) randDir = Vec2.up;
-      SpawnChaosProjectile(origin + randDir * (Fix)1.5, randDir, owner, depth + 1);
+      Fix jitter = Updater.RandomFix((Fix)(-0.18), (Fix)0.18);
+      Fix ang = baseAng + stepAng * (Fix)i + jitter;
+      Vec2 dir = Vec2.NormalizedSafe(new Vec2(ang));
+      if (dir == Vec2.zero) dir = Vec2.up;
+      SpawnChaosProjectile(origin + dir * spawnDist, dir, owner, depth + 1, safeUntil);
      }
     }
    }
   }
 
-  static void SpawnChaosProjectile(Vec2 pos, Vec2 dir, int ownerId, int nextDepth) {
+  static void SpawnChaosProjectile(Vec2 pos, Vec2 dir, int ownerId, int nextDepth, int safeUntilTick) {
    // Pool: 0=Arrow, 1=Grenade, 2=Smoke, 3=Mine, 4=Missile
    int pick = Updater.RandomInt(0, 5);
    if (pick == 0 && PerkRuntime.ArrowPrefab != null) {
@@ -334,22 +346,44 @@ namespace BoplDraft {
     a.velocity = dir * (Fix)32L;
     a.up = dir;
     var proj = a.GetComponent<Projectile>();
-    if (proj != null) { proj.SetPlayerId(ownerId); proj.DelayedEnableHurtOwner((Fix)0.2); }
+    if (proj != null) { proj.SetPlayerId(ownerId); proj.DelayedEnableHurtOwner((Fix)0.3); }
+    PerkRuntime.ChaosShrapnelSafeUntilTick[a.gameObject.GetInstanceID()] = safeUntilTick;
    } else if (pick == 1 && PerkRuntime.GrenadePrefab != null) {
-    var g = SpawnExtraThrownItem(PerkRuntime.GrenadePrefab, pos, dir * (Fix)22L, ownerId, true);
-    if (g != null) PerkRuntime.GrenadeRecursionDepth[g.gameObject.GetInstanceID()] = nextDepth;
+    var g = SpawnExtraThrownItem(PerkRuntime.GrenadePrefab, pos, dir * (Fix)24L, ownerId, true);
+    if (g != null) {
+     int gid = g.gameObject.GetInstanceID();
+     PerkRuntime.GrenadeRecursionDepth[gid] = nextDepth;
+     PerkRuntime.ChaosShrapnelSafeUntilTick[gid] = safeUntilTick;
+    }
    } else if (pick == 2 && PerkRuntime.SmokeGrenadePrefab != null) {
-    SpawnExtraThrownItem(PerkRuntime.SmokeGrenadePrefab, pos, dir * (Fix)20L, ownerId, false);
+    var sm = SpawnExtraThrownItem(PerkRuntime.SmokeGrenadePrefab, pos, dir * (Fix)22L, ownerId, false);
+    if (sm != null) PerkRuntime.ChaosShrapnelSafeUntilTick[sm.gameObject.GetInstanceID()] = safeUntilTick;
    } else if (pick == 3 && PerkRuntime.MinePrefab != null) {
     var m = PerkRuntime.SpawnMineAt(pos, ownerId);
-    if (m != null) m.velocity = dir * (Fix)16L;
+    if (m != null) {
+     m.velocity = dir * (Fix)18L;
+     PerkRuntime.ChaosShrapnelSafeUntilTick[m.gameObject.GetInstanceID()] = safeUntilTick;
+    }
    } else if (PerkRuntime.MissilePrefab != null) {
     var ms = FixTransform.InstantiateFixed(PerkRuntime.MissilePrefab, pos);
-    ms.velocity = dir * (Fix)22L;
+    ms.velocity = dir * (Fix)24L;
     ms.up = dir;
     var it = ms.GetComponent<Item>();
     if (it != null) it.OwnerId = ownerId;
+    PerkRuntime.ChaosShrapnelSafeUntilTick[ms.gameObject.GetInstanceID()] = safeUntilTick;
    }
+  }
+
+  // Prevent Chaos Shrapnel grenades from immediately detonating on the parent blast or sibling shrapnel!
+  public static bool GrenadeCollidePrefix(GrenadeExplode __instance, CollisionInformation __0) {
+   if (!Plugin.Active || __instance == null || __instance.IsDestroyed) return true;
+   int safeUntil;
+   if (PerkRuntime.ChaosShrapnelSafeUntilTick.TryGetValue(__instance.gameObject.GetInstanceID(), out safeUntil) && Updater.SimulationTicks <= safeUntil) {
+    if (__0.layer == LayerMask.NameToLayer("Explosion") || __0.layer == LayerMask.NameToLayer("Projectile") || __0.layer == LayerMask.NameToLayer("item")) {
+     return false;
+    }
+   }
+   return true;
   }
 
   // Cluster Bounce Rare: explode on first 1/2/3 wall bounces without despawning!
@@ -582,8 +616,23 @@ namespace BoplDraft {
    var mb = SparkBodyF.GetValue(__instance) as BoplBody;
    if (mis == null || mb == null) return;
 
+   int mid = mis.GetInstanceID();
+   // Heavy Missile spawn safety: push oversized missiles cleanly forward of the caster + brief owner collision grace!
+   if (mb.Scale > Fix.One) {
+    Vec2 pushDir = Vec2.NormalizedSafe(mb.up);
+    if (pushDir == Vec2.zero) pushDir = Vec2.up;
+    Vec2 shifted = mb.position + pushDir * (mb.Scale - Fix.One) * (Fix)1.75;
+    mb.position = shifted;
+    var ft = MissileFixTransF != null ? MissileFixTransF.GetValue(mis) as FixTransform : mis.GetComponent<FixTransform>();
+    if (ft != null) ft.position = shifted;
+    var col = mis.GetComponent<IPhysicsCollider>();
+    if (col != null) col.UpdatePhysicsPositions();
+   }
+   PerkRuntime.MissileOwnerSafeUntilTick[mid] = Updater.SimulationTicks + 14;
+
    if (PerkRuntime.Has(pid, "missile_phase")) {
-    PerkRuntime.MissilePhaseActive.Add(mis.GetInstanceID());
+    PerkRuntime.MissilePhaseActive.Add(mid);
+    SetMissileTriggerMode(mis, true);
    }
 
    // Black Hole Void Echo Unique
@@ -592,16 +641,18 @@ namespace BoplDraft {
     if (dir != Vec2.zero) WeaponPerks_ArenaAndSpells.EchoProjectileFromBlackHoles(pid, dir, Vec2.Magnitude(mb.velocity), PerkRuntime.MissilePrefab, false, false);
    }
 
-   // Remote Pilot Unique: exit player immediately so character can walk/jump while steering missile with aim/right-stick!
+   // Remote Pilot Unique: exit player immediately so character can walk/jump while steering missile with aim!
    if (PerkRuntime.Has(pid, "missile_move")) {
     PerkRuntime.RemoteMissiles.Add(new RemoteMissileEntry {
      Missile = mis,
      Body = mb,
      OwnerId = pid,
+     AbilitySlot = info.AbilityButtonUsedIndex012,
      TurnSpeed = __instance.SparkRotationSpeed,
      Accel = mis.accel,
      MinSpeed = mis.minimumForwardsSpeed,
-     Steering = true
+     Steering = true,
+     SpawnTick = Updater.SimulationTicks
     });
     if (SparkFinishM != null) {
      SparkFinishM.Invoke(__instance, null);
@@ -609,14 +660,19 @@ namespace BoplDraft {
    }
   }
 
-  // Kamikaze Speed Unique: holding Jump while controlling Missile doubles its speed!
-  public static void SparkUpdatePrefix(SparkShot __instance) {
+  // Kamikaze Speed Unique + Agile Fins smooth anti-vibration steering!
+  public static void SparkUpdatePrefix(SparkShot __instance, out Vec2 __state) {
+   __state = Vec2.zero;
    if (!Plugin.Active || __instance == null || !__instance.gameObject.activeInHierarchy) return;
    var info = (PlayerInfo)SparkInfoF.GetValue(__instance);
    int pid = info.playerId;
+   var mb = SparkBodyF.GetValue(__instance) as BoplBody;
+   if (mb != null && !mb.IsDestroyed && mb.HasBeenInitialized) {
+    __state = Vec2.NormalizedSafe(mb.velocity);
+    if (__state == Vec2.zero) __state = mb.up;
+   }
    if (!PerkRuntime.Has(pid, "missile_kamikaze")) return;
    var player = SparkPlayerF.GetValue(__instance) as Player;
-   var mb = SparkBodyF.GetValue(__instance) as BoplBody;
    var mis = SparkMissileF.GetValue(__instance) as Missile;
    if (player != null && mb != null && mis != null && player.JumpButton_isDown()) {
     Fix targetSpd = __instance.projectileStartSpeed * (Fix)2L;
@@ -624,6 +680,27 @@ namespace BoplDraft {
     if (dir != Vec2.zero && Vec2.Magnitude(mb.velocity) < targetSpd) {
      mb.velocity = dir * targetSpd;
     }
+   }
+  }
+
+  // Agile Fins anti-vibration fix: prevent high SparkRotationSpeed from overshooting the aim vector back and forth!
+  public static void SparkUpdatePostfix(SparkShot __instance, Fix __0, Vec2 __state) {
+   if (!Plugin.Active || __instance == null || !__instance.gameObject.activeInHierarchy || __state == Vec2.zero) return;
+   var info = (PlayerInfo)SparkInfoF.GetValue(__instance);
+   int pid = info.playerId;
+   if (!PerkRuntime.Has(pid, "missile_turn")) return;
+   var mb = SparkBodyF.GetValue(__instance) as BoplBody;
+   var player = SparkPlayerF.GetValue(__instance) as Player;
+   if (mb == null || mb.IsDestroyed || !mb.HasBeenInitialized || player == null) return;
+   if (SparkStateF != null && Convert.ToInt32(SparkStateF.GetValue(__instance)) == 5) return; // State.Exit
+   Vec2 aim = player.AimVector();
+   if (Vec2.SqrMagnitude(aim) < Constants.DEADZONE * Constants.DEADZONE) return;
+   Fix step = GameTime.FixedDeltaTime(player.Id, __0) * __instance.SparkRotationSpeed;
+   Vec2 smoothDir = PerkRuntime.SteerVectorSmooth(__state, aim, step);
+   if (smoothDir != Vec2.zero) {
+    Fix spd = Vec2.Magnitude(mb.velocity);
+    mb.up = smoothDir;
+    mb.velocity = smoothDir * spd;
    }
   }
 
@@ -635,7 +712,13 @@ namespace BoplDraft {
    var mis = SparkMissileF.GetValue(__instance) as Missile;
    var mb = SparkBodyF.GetValue(__instance) as BoplBody;
    if (mis == null || mis.IsDestroyed || mb == null || mb.IsDestroyed) return;
-   // MIRV Split Rare: splits into 2/3/4 missiles when you stop controlling!
+   // Do not prematurely split on Remote Pilot launch; TickRemoteMissiles triggers split when player releases control!
+   if (PerkRuntime.IsMissileRemotelyControlled(mis.GetInstanceID())) return;
+   TryTriggerMirvSplit(mis, mb, pid);
+  }
+
+  public static void TryTriggerMirvSplit(Missile mis, BoplBody mb, int pid) {
+   if (mis == null || mis.IsDestroyed || mb == null || mb.IsDestroyed) return;
    int totalSplit = (int)Math.Round(PerkRuntime.Val(pid, "missile_split"));
    if (totalSplit >= 2 && PerkRuntime.MissileHasSplit.Add(mis.GetInstanceID()) && PerkRuntime.MissilePrefab != null) {
     Vec2 vel = mb.velocity;
@@ -658,7 +741,6 @@ namespace BoplDraft {
      clone.Scale = mb.Scale;
      var it = clone.GetComponent<Item>();
      if (it != null) {
-      // Prevent ItemOwnerPostfix from adding missile_size a second time onto already-scaled clone
       PerkRuntime.DuplicationDepth++;
       try { it.OwnerId = pid; } finally { PerkRuntime.DuplicationDepth = Math.Max(0, PerkRuntime.DuplicationDepth - 1); }
      }
@@ -673,12 +755,70 @@ namespace BoplDraft {
    }
   }
 
-  // Ghost Missile Unique & MIRV Split sibling collision immunity
+  static void SetMissileTriggerMode(Missile mis, bool makeTrigger) {
+   if (mis == null || mis.IsDestroyed) return;
+   int mid = mis.GetInstanceID();
+   var dp = DetPhysics.Get();
+   if (dp == null) return;
+   var box = mis.GetComponent<DPhysicsBox>();
+   if (box != null && box.initHasBeenCalled) {
+    int idx = dp.boxes.ColliderIndex(box.pp.instanceId);
+    if (idx >= 0) {
+     Fix cur = dp.boxes.physicsBodies[idx].inverseMass;
+     if (makeTrigger) {
+      if (!PerkRuntime.MissilePhaseOrigInvMass.ContainsKey(mid)) PerkRuntime.MissilePhaseOrigInvMass[mid] = Fix.Abs(cur) > Fix.Zero ? Fix.Abs(cur) : Fix.One;
+      dp.boxes.physicsBodies[idx].inverseMass = -PerkRuntime.MissilePhaseOrigInvMass[mid];
+     } else {
+      Fix orig;
+      if (!PerkRuntime.MissilePhaseOrigInvMass.TryGetValue(mid, out orig)) orig = Fix.Abs(cur) > Fix.Zero ? Fix.Abs(cur) : Fix.One;
+      dp.boxes.physicsBodies[idx].inverseMass = orig;
+      PerkRuntime.MissilePhaseOrigInvMass.Remove(mid);
+     }
+    }
+    return;
+   }
+   var circ = mis.GetComponent<DPhysicsCircle>();
+   if (circ != null && circ.initHasBeenCalled) {
+    int idx = dp.circles.ColliderIndex(circ.pp.instanceId);
+    if (idx >= 0) {
+     Fix cur = dp.circles.physicsBodies[idx].inverseMass;
+     if (makeTrigger) {
+      if (!PerkRuntime.MissilePhaseOrigInvMass.ContainsKey(mid)) PerkRuntime.MissilePhaseOrigInvMass[mid] = Fix.Abs(cur) > Fix.Zero ? Fix.Abs(cur) : Fix.One;
+      dp.circles.physicsBodies[idx].inverseMass = -PerkRuntime.MissilePhaseOrigInvMass[mid];
+     } else {
+      Fix orig;
+      if (!PerkRuntime.MissilePhaseOrigInvMass.TryGetValue(mid, out orig)) orig = Fix.Abs(cur) > Fix.Zero ? Fix.Abs(cur) : Fix.One;
+      dp.circles.physicsBodies[idx].inverseMass = orig;
+      PerkRuntime.MissilePhaseOrigInvMass.Remove(mid);
+     }
+    }
+   }
+  }
+
+  // Ghost Missile Unique, Heavy Missile owner spawn grace, Chaos Shrapnel blast grace, & MIRV Split sibling immunity
   public static bool MissileCollidePrefix(Missile __instance, CollisionInformation __0) {
    if (!Plugin.Active || __instance == null) return true;
    int mid = __instance.GetInstanceID();
    if (__0.layer == LayerMask.NameToLayer("wall") && PerkRuntime.MissilePhaseActive.Contains(mid)) {
     return false;
+   }
+   // Chaos Shrapnel blast & sibling immunity
+   int shrapSafe;
+   if (PerkRuntime.ChaosShrapnelSafeUntilTick.TryGetValue(__instance.gameObject.GetInstanceID(), out shrapSafe) && Updater.SimulationTicks <= shrapSafe) {
+    if (__0.layer == LayerMask.NameToLayer("Explosion") || __0.layer == LayerMask.NameToLayer("Projectile") || __0.layer == LayerMask.NameToLayer("item")) {
+     return false;
+    }
+   }
+   // Heavy Missile / spawn grace against owner so big missiles don't explode in caster's face!
+   int ownerSafe;
+   if (PerkRuntime.MissileOwnerSafeUntilTick.TryGetValue(mid, out ownerSafe) && Updater.SimulationTicks <= ownerSafe) {
+    if ((__0.layer == LayerMask.NameToLayer("Player") || __0.layer == LayerMask.NameToLayer("Ability")) && __0.colliderPP.fixTrans != null) {
+     var holder = __0.colliderPP.fixTrans.GetComponent<IPlayerIdHolder>();
+     var itemOwn = __instance.GetComponent<Item>();
+     if (holder != null && itemOwn != null && holder.GetPlayerId() == itemOwn.OwnerId) {
+      return false;
+     }
+    }
    }
    int grpA, safeA;
    if (PerkRuntime.MissileSiblingGroup.TryGetValue(mid, out grpA) &&
@@ -697,21 +837,41 @@ namespace BoplDraft {
    return true;
   }
 
-  public static void MissileUpdatePostfix(Missile __instance) {
+  public static void MissileUpdatePostfix(Missile __instance, Fix __0) {
    if (!Plugin.Active || __instance == null || __instance.IsDestroyed) return;
    int mid = __instance.GetInstanceID();
    if (!PerkRuntime.MissilePhaseActive.Contains(mid)) return;
+   // Keep Ghost Missile collider in trigger mode so DetPhysics lets it pass straight through terrain!
+   SetMissileTriggerMode(__instance, true);
    var item = __instance.GetComponent<Item>();
    int pid = item != null ? item.OwnerId : 0;
+   var body = MissileBodyF != null ? MissileBodyF.GetValue(__instance) as BoplBody : __instance.GetComponent<BoplBody>();
+   var ft = MissileFixTransF != null ? MissileFixTransF.GetValue(__instance) as FixTransform : __instance.GetComponent<FixTransform>();
+   // DetPhysics skips SyncGameObject for IsTrigger() bodies, so integrate position smoothly here!
+   if (body != null && !body.IsDestroyed && !GameTime.IsTimeStopped() && !body.IsBeingHeld()) {
+    Fix dt = GameTime.FixedDeltaTime(pid > 0 ? pid : Constants.ENVIRONMENTAL_PLAYER_ID, __0);
+    Vec2 dir = Vec2.NormalizedSafe(body.velocity);
+    if (dir == Vec2.zero) dir = body.up;
+    Fix spd = Fix.Max(__instance.minimumForwardsSpeed, Vec2.Magnitude(body.velocity));
+    body.velocity = dir * spd;
+    Vec2 nextPos = body.position + body.velocity * dt;
+    body.position = nextPos;
+    if (ft != null) ft.position = nextPos;
+    var col = __instance.GetComponent<IPhysicsCollider>();
+    if (col != null) col.UpdatePhysicsPositions();
+   }
    var p = pid > 0 ? PlayerHandler.Get().GetPlayer(pid) : null;
-   bool stillControlled = p != null && p.InSparkShot;
+   bool stillControlled = (p != null && p.InSparkShot) || PerkRuntime.IsMissileRemotelyControlled(mid);
    if (!stillControlled) {
-    // Check if still inside a wall — stay intangible until it exits the wall (per Q20)!
-    var ft = MissileFixTransF != null ? MissileFixTransF.GetValue(__instance) as FixTransform : __instance.GetComponent<FixTransform>();
+    // Stay intangible until exiting any wall (per Q20)!
     if (ft != null) {
      var hit = DetPhysics.Get().PointCheckAllRoundedRects(ft.position);
-     if (!(bool)hit) PerkRuntime.MissilePhaseActive.Remove(mid);
+     if (!(bool)hit) {
+      SetMissileTriggerMode(__instance, false);
+      PerkRuntime.MissilePhaseActive.Remove(mid);
+     }
     } else {
+     SetMissileTriggerMode(__instance, false);
      PerkRuntime.MissilePhaseActive.Remove(mid);
     }
    }
@@ -874,9 +1034,12 @@ namespace BoplDraft {
     SpawnOppositeSideBoulderSpike(thrown, __instance, pid);
    }
 
-   // Zero-G Rock Unique
+   // Zero-G Rock Unique: set BOTH BoplBody & DPhysicsRoundedRect gravityScale = 0 and register in ZeroGBoulders
+   // so Boulder.UpdateSim()'s deferred Drop() cannot reset gravity back to 1 on the next tick!
    if (PerkRuntime.Has(pid, "throw_zero_g")) {
+    PerkRuntime.ZeroGBoulders.Add(bid);
     thrown.body.gravityScale = Fix.Zero;
+    if (thrown.hitbox != null && thrown.hitbox.initHasBeenCalled) thrown.hitbox.SetGravityScale(Fix.Zero);
    }
    // Heavy Hitter Rare: bigger boulders still fly just as far as normal size
    if (PerkRuntime.Has(pid, "throw_heavy") && thrown.hitbox != null && thrown.hitbox.Scale > Fix.One) {
@@ -931,6 +1094,10 @@ namespace BoplDraft {
   public static void BoulderUpdatePostfix(Boulder __instance) {
    if (!Plugin.Active || __instance == null || __instance.IsDestroyed || __instance.body == null) return;
    int bid = __instance.GetInstanceID();
+   if (PerkRuntime.ZeroGBoulders.Contains(bid)) {
+    __instance.body.gravityScale = Fix.Zero;
+    if (__instance.hitbox != null && __instance.hitbox.initHasBeenCalled) __instance.hitbox.SetGravityScale(Fix.Zero);
+   }
    int owner;
    if (!PerkRuntime.BoulderOwnerById.TryGetValue(bid, out owner)) return;
 

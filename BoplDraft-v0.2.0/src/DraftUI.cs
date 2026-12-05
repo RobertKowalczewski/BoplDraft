@@ -26,7 +26,8 @@ namespace BoplDraft {
    new Color32(255, 206, 86, 255)
   };
 
-  bool settings, inspector, sandboxEditor, confirmRestartRound, stylesReady;
+  bool settings, inspector, sandboxEditor, confirmRestartRound, confirmLoadSave, stylesReady;
+  bool lastInMenus;
   int focus = -1, lastTurn = -1;
   bool usingKeyboardNav;
   Vector2 lastMousePos = new Vector2(-9999f, -9999f);
@@ -39,7 +40,7 @@ namespace BoplDraft {
 
   GUIStyle title, subtitle, label, small, center, body, button, selected;
   Texture2D white, backdrop, roundedTexture, pillTexture, tinyPillTexture;
-  Texture2D boplOutlineTex, boplBodyTex, boplShadowTex, boplHighlightTex, boplEyesTex;
+  Texture2D circleBorderTex, circleFillTex;
   GUIStyle roundedStyle, pillStyle, tinyPillStyle;
   readonly Dictionary<string, GUIStyle> textStyles = new Dictionary<string, GUIStyle>();
 
@@ -63,11 +64,8 @@ namespace BoplDraft {
    DestroyTex(pillTexture);
    DestroyTex(tinyPillTexture);
    DestroyTex(backdrop);
-   DestroyTex(boplOutlineTex);
-   DestroyTex(boplBodyTex);
-   DestroyTex(boplShadowTex);
-   DestroyTex(boplHighlightTex);
-   DestroyTex(boplEyesTex);
+   DestroyTex(circleBorderTex);
+   DestroyTex(circleFillTex);
    Plugin.Diagnostic("Draft UI destroyed");
   }
 
@@ -109,18 +107,21 @@ namespace BoplDraft {
     }
     if (tab && Plugin.Active && Plugin.Match != null) {
      inspector = !inspector;
-     if (!inspector) confirmRestartRound = false;
-     if (inspector) sandboxEditor = false;
+     if (!inspector) { confirmRestartRound = false; confirmLoadSave = false; }
+     if (inspector) { sandboxEditor = false; RefreshSaveInfo(); }
     }
     if (f9 && Plugin.Active && Plugin.SandboxMode && !Plugin.Online && Plugin.Match != null) {
      sandboxEditor = !sandboxEditor;
-     if (sandboxEditor) { inspector = false; confirmRestartRound = false; EnsureValidSandboxPlayer(); }
+     if (sandboxEditor) { inspector = false; confirmRestartRound = false; confirmLoadSave = false; EnsureValidSandboxPlayer(); }
     }
-    if (!Plugin.Active) { inspector = false; sandboxEditor = false; confirmRestartRound = false; return; }
+    if (GameSession.inMenus && !lastInMenus) RefreshSaveInfo();
+    lastInMenus = GameSession.inMenus;
+    if (!Plugin.Active) { inspector = false; sandboxEditor = false; confirmRestartRound = false; confirmLoadSave = false; return; }
+    if (Plugin.State != lastPhase && (Plugin.State == DraftPhase.Initial || Plugin.State == DraftPhase.Ready)) RefreshSaveInfo();
     if (!Plugin.Modal) return;
     settings = false;
     sandboxEditor = false;
-    if (Plugin.State != DraftPhase.Fighting) confirmRestartRound = false;
+    if (Plugin.State != DraftPhase.Fighting) { confirmRestartRound = false; confirmLoadSave = false; }
     if (Plugin.State == DraftPhase.Syncing || Plugin.State == DraftPhase.SettlingWait || Plugin.State == DraftPhase.Reveal) return;
     if ((Plugin.State == DraftPhase.Initial || Plugin.State == DraftPhase.Draft) && !DraftNet.CanLocalAct) return;
 
@@ -253,81 +254,30 @@ namespace BoplDraft {
    t.SetPixels(px); t.Apply(); return t;
   }
 
-  // Classic plump Bopl slime silhouette SDF in normalized [-1..1] space (y up)
-  static float BoplSdf(float nx, float ny) {
-   // Slightly wider at base, cute dome top, flat-ish bouncy bottom
-   float widen = ny < 0f ? (1f - 0.14f * ny) : (1f - 0.06f * ny);
-   float ex = nx / (0.86f * widen);
-   float ey = (ny - 0.04f) / 0.78f;
-   float dome = Mathf.Sqrt(ex * ex + ey * ey) - 1f;
-   float bottomCut = -0.66f - ny;
-   // Smooth max between dome and flat bottom
-   float k = 0.16f;
-   float h = Mathf.Clamp01(0.5f + 0.5f * (bottomCut - dome) / k);
-   return Mathf.Lerp(dome, bottomCut, h) + k * h * (1f - h);
-  }
-
-  void BuildBoplTextures() {
+  // Crisp anti-aliased player-color circle with black border for menus, scoreboard, and sandbox editor
+  void BuildCircleTextures() {
    const int n = 64;
-   boplOutlineTex = new Texture2D(n, n, TextureFormat.RGBA32, false);
-   boplBodyTex = new Texture2D(n, n, TextureFormat.RGBA32, false);
-   boplShadowTex = new Texture2D(n, n, TextureFormat.RGBA32, false);
-   boplHighlightTex = new Texture2D(n, n, TextureFormat.RGBA32, false);
-   boplEyesTex = new Texture2D(n, n, TextureFormat.RGBA32, false);
-
-   var outlinePx = new Color[n * n];
-   var bodyPx = new Color[n * n];
-   var shadowPx = new Color[n * n];
-   var reflPx = new Color[n * n];
-   var eyePx = new Color[n * n];
-
+   circleBorderTex = new Texture2D(n, n, TextureFormat.RGBA32, false);
+   circleFillTex = new Texture2D(n, n, TextureFormat.RGBA32, false);
+   var borderPx = new Color[n * n];
+   var fillPx = new Color[n * n];
+   float outerR = 0.92f;
+   float innerR = 0.74f;
+   float aa = 3.0f / n;
    for (int y = 0; y < n; y++) {
-    float ny = ((y + 0.5f) / n) * 2f - 1f; // -1 bottom, +1 top
+    float ny = ((y + 0.5f) / n) * 2f - 1f;
     for (int x = 0; x < n; x++) {
      float nx = ((x + 0.5f) / n) * 2f - 1f;
+     float dist = Mathf.Sqrt(nx * nx + ny * ny);
      int idx = y * n + x;
-     float d = BoplSdf(nx, ny);
-     float pxStep = 2.0f / n;
-
-     // Crisp dark outer silhouette
-     float aOut = Mathf.Clamp01((-d + 0.055f) / (pxStep * 1.4f));
-     outlinePx[idx] = new Color(0.08f, 0.11f, 0.16f, aOut);
-
-     // Inner body mask (tinted with player _MainColor)
-     float aBody = Mathf.Clamp01((-d - 0.055f) / (pxStep * 1.4f));
-     bodyPx[idx] = new Color(1f, 1f, 1f, aBody);
-
-     // Lower-right crescent shading (tinted with player _ShadowColor)
-     float dShift = BoplSdf(nx + 0.16f, ny - 0.18f);
-     float aShad = aBody * Mathf.Clamp01((dShift + 0.04f) / 0.16f);
-     shadowPx[idx] = new Color(1f, 1f, 1f, aShad * 0.82f);
-
-     // Upper-left glossy highlight oval (tinted with _ReflectionColour)
-     float hx = (nx + 0.34f) / 0.22f;
-     float hy = (ny - 0.36f) / 0.12f;
-     float hr = Mathf.Sqrt(hx * hx + hy * hy);
-     float aRefl = aBody * Mathf.Clamp01((1f - hr) / 0.35f) * 0.72f;
-     reflPx[idx] = new Color(1f, 1f, 1f, aRefl);
-
-     // Cute Bopl eyes (two vertical ovals + tiny white sparkle)
-     float lx = (nx + 0.24f) / 0.11f, ly = (ny - 0.02f) / 0.16f;
-     float rx = (nx - 0.24f) / 0.11f, ry = (ny - 0.02f) / 0.16f;
-     float dEye = Mathf.Min(Mathf.Sqrt(lx * lx + ly * ly), Mathf.Sqrt(rx * rx + ry * ry));
-     float aEye = Mathf.Clamp01((1f - dEye) / 0.22f);
-     float glx = (nx + 0.27f) / 0.045f, gly = (ny - 0.08f) / 0.045f;
-     float grx = (nx - 0.21f) / 0.045f, gry = (ny - 0.08f) / 0.045f;
-     float dGlint = Mathf.Min(Mathf.Sqrt(glx * glx + gly * gly), Mathf.Sqrt(grx * grx + gry * gry));
-     float aGlint = Mathf.Clamp01((1f - dGlint) / 0.35f);
-     Color ec = Color.Lerp(new Color(0.06f, 0.08f, 0.12f, 1f), Color.white, aGlint);
-     eyePx[idx] = new Color(ec.r, ec.g, ec.b, aEye);
+     float aOuter = Mathf.Clamp01((outerR - dist) / aa);
+     float aInner = Mathf.Clamp01((innerR - dist) / aa);
+     borderPx[idx] = new Color(0.05f, 0.06f, 0.09f, aOuter);
+     fillPx[idx] = new Color(1f, 1f, 1f, aInner);
     }
    }
-
-   ApplyMask(boplOutlineTex, outlinePx);
-   ApplyMask(boplBodyTex, bodyPx);
-   ApplyMask(boplShadowTex, shadowPx);
-   ApplyMask(boplHighlightTex, reflPx);
-   ApplyMask(boplEyesTex, eyePx);
+   ApplyMask(circleBorderTex, borderPx);
+   ApplyMask(circleFillTex, fillPx);
   }
 
   static void ApplyMask(Texture2D tex, Color[] px) {
@@ -344,7 +294,7 @@ namespace BoplDraft {
    pillTexture = MakeRounded(24, 6);
    tinyPillTexture = MakeRounded(14, 4);
    backdrop = MakeBackdrop();
-   BuildBoplTextures();
+   BuildCircleTextures();
 
    roundedStyle = new GUIStyle();
    roundedStyle.normal.background = roundedTexture;
@@ -434,20 +384,14 @@ namespace BoplDraft {
   }
 
   void DrawBopl(Rect r, int playerId) {
-   if (Event.current.type != EventType.Repaint || boplBodyTex == null) return;
+   if (Event.current.type != EventType.Repaint || circleFillTex == null) return;
    Color mainCol, shadowCol, reflCol;
    GetPlayerSlimeColors(playerId, out mainCol, out shadowCol, out reflCol);
    var old = GUI.color;
    GUI.color = Color.white;
-   GUI.DrawTexture(r, boplOutlineTex);
+   GUI.DrawTexture(r, circleBorderTex);
    GUI.color = mainCol;
-   GUI.DrawTexture(r, boplBodyTex);
-   GUI.color = shadowCol;
-   GUI.DrawTexture(r, boplShadowTex);
-   GUI.color = reflCol;
-   GUI.DrawTexture(r, boplHighlightTex);
-   GUI.color = Color.white;
-   GUI.DrawTexture(r, boplEyesTex);
+   GUI.DrawTexture(r, circleFillTex);
    GUI.color = old;
   }
 
@@ -588,6 +532,11 @@ namespace BoplDraft {
       return;
      }
      if (DraftNet.IsOnlineSession && GameSession.inMenus) OnlineLobbyBadge();
+     if (Plugin.PendingSaveLoad && GameSession.inMenus && !Plugin.SandboxMode) {
+      Rect sr = new Rect(DraftNet.IsOnlineSession ? 448 : 835, 12, 246, 38);
+      RoundBox(sr, Alpha(Ink, 0.92f), Gold, 1.6f);
+      TextAt(sr, "WILL LOAD SAVE (R" + cachedSaveRound + ") ON START", Text(13, Gold, TextAnchor.MiddleCenter, true));
+     }
      if (Action(new Rect(1093, 12, 168, 38), "DRAFT  /  F8")) ToggleSettings("button");
      if (settings) SettingsPanel();
      MarkRendered();
@@ -898,7 +847,12 @@ namespace BoplDraft {
     TextAt(new Rect(r.x + 12, r.y + 170, r.width - 24, 48), b.Weapons[i], center);
     if (Action(new Rect(r.x + 18, r.y + 230, r.width - 36, 36), "REPLACE", focus == i)) QueueUI(() => Activate(slot));
    }
-   if (Action(new Rect(490, 535, 300, 48), "BACK TO CARDS", focus == b.Weapons.Count)) QueueUI(() => Activate(b.Weapons.Count));
+   if (Plugin.State == DraftPhase.Draft) {
+    if (Action(new Rect(360, 535, 270, 48), "BACK TO CARDS", focus == b.Weapons.Count)) QueueUI(() => Activate(b.Weapons.Count));
+    if (Action(new Rect(650, 535, 270, 48), "SKIP PICK  /  S", false, true, Coral)) QueueUI(() => Plugin.Skip());
+   } else {
+    if (Action(new Rect(490, 535, 300, 48), "BACK TO CARDS", focus == b.Weapons.Count)) QueueUI(() => Activate(b.Weapons.Count));
+   }
    TextAt(new Rect(36, 605, 1208, 54), "Weapon perks stay saved when unequipped. Reacquire that weapon to reactivate them.", Text(17, Muted, TextAnchor.MiddleCenter));
   }
 
@@ -1185,6 +1139,13 @@ namespace BoplDraft {
      EnsureValidSandboxPlayer();
     }
     rightEdge -= 176f;
+    if (Action(new Rect(rightEdge - 156f, 42, 156, 38), Plugin.SandboxNoCooldowns ? "COOLDOWNS: OFF" : "COOLDOWNS: ON", Plugin.SandboxNoCooldowns, true, Mint)) {
+     Plugin.SandboxNoCooldowns = !Plugin.SandboxNoCooldowns;
+     if (Plugin.SandboxNoCooldowns) {
+      foreach (var pid in Plugin.Match.Builds.Keys) PerkRuntime.ResetAllCooldownsForPlayer(pid);
+     }
+    }
+    rightEdge -= 166f;
     if (Action(new Rect(rightEdge - 122f, 42, 122, 38), "NEXT ARENA", false, true, Mint)) {
      inspector = false;
      confirmRestartRound = false;
@@ -1197,6 +1158,7 @@ namespace BoplDraft {
     if (!confirmRestartRound) {
      if (Action(new Rect(rightEdge - 144f, 42, 144, 38), "RESTART ROUND", false, true, Coral)) {
       confirmRestartRound = true;
+      confirmLoadSave = false;
      }
      rightEdge -= 154f;
     } else {
@@ -1210,6 +1172,27 @@ namespace BoplDraft {
       QueueUI(() => Plugin.RestartCurrentRound(false));
      }
      rightEdge -= 162f;
+    }
+    if (!Plugin.SandboxMode && cachedHasSave && cachedSaveRound >= 1) {
+     if (!confirmLoadSave) {
+      if (Action(new Rect(rightEdge - 126f, 42, 126, 38), "LOAD SAVE R" + cachedSaveRound, false, true, Gold)) {
+       confirmLoadSave = true;
+       confirmRestartRound = false;
+      }
+      rightEdge -= 136f;
+     } else {
+      if (Action(new Rect(rightEdge - 80f, 42, 80, 38), "CANCEL", false, true, Muted)) {
+       confirmLoadSave = false;
+      }
+      rightEdge -= 88f;
+      if (Action(new Rect(rightEdge - 138f, 42, 138, 38), "CONFIRM LOAD", true, true, Gold)) {
+       confirmLoadSave = false;
+       inspector = false;
+       var data = MatchSaveManager.LoadLatestSave();
+       if (data != null) QueueUI(() => DraftNet.HostApplyLoadedSave(data));
+      }
+      rightEdge -= 148f;
+     }
     }
    }
 
@@ -1337,13 +1320,19 @@ namespace BoplDraft {
     bool sel = pb.Id == sandboxPlayerId;
     Color tf, tb;
     GetTeamColors(pb.Team, out tf, out tb);
-    Rect pr = new Rect(px + i * 136f, 36, 128, 40);
+    Rect pr = new Rect(px + i * 124f, 36, 118, 40);
     RoundBox(pr, sel ? Color.Lerp(tf, Ink, 0.2f) : Alpha(Panel, 0.85f), sel ? Gold : Alpha(tb, 0.55f), sel ? 2f : 1.2f);
     DrawBopl(new Rect(pr.x + 6, pr.y + 6, 28, 28), pb.Id);
     ShadowTextAt(new Rect(pr.x + 38, pr.y, pr.width - 42, pr.height), "PLAYER " + pb.Id, 13, White, TextAnchor.MiddleLeft, true);
     if (GUI.Button(pr, GUIContent.none, GUIStyle.none)) { sandboxPlayerId = pb.Id; sandboxPerkScroll = Vector2.zero; }
    }
 
+   if (Action(new Rect(948, 38, 160, 36), Plugin.SandboxNoCooldowns ? "NO COOLDOWNS: ON" : "NO COOLDOWNS: OFF", Plugin.SandboxNoCooldowns, true, Mint)) {
+    Plugin.SandboxNoCooldowns = !Plugin.SandboxNoCooldowns;
+    if (Plugin.SandboxNoCooldowns && Plugin.Match != null) {
+     foreach (var pid in Plugin.Match.Builds.Keys) PerkRuntime.ResetAllCooldownsForPlayer(pid);
+    }
+   }
    if (Action(new Rect(1118, 38, 114, 36), "CLOSE  (F9)", false, true, Muted)) sandboxEditor = false;
    Fill(new Rect(46, 88, 1188, 1.5f), Alpha(Gold, 0.35f));
 

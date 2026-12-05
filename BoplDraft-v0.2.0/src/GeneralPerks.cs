@@ -339,6 +339,22 @@ namespace BoplDraft {
     return true;
    }
 
+   // Double Dash Unique: keep 2nd charge locked until player releases the Dash button (prevents accidental double-dash on hold!)
+   int waitDashSlot;
+   if (PerkRuntime.DashNeedsButtonRelease.TryGetValue(sid, out waitDashSlot)) {
+    var p = PlayerHandler.Get() != null ? PlayerHandler.Get().GetPlayer(pid) : null;
+    var timers = PerkRuntime.SlimeTimersField != null ? PerkRuntime.SlimeTimersField.GetValue(__instance) as Fix[] : null;
+    if (p != null && waitDashSlot >= 0 && p.AbilityButtonIsDown(waitDashSlot)) {
+     if (timers != null && waitDashSlot < timers.Length) timers[waitDashSlot] = Fix.Zero;
+    } else {
+     PerkRuntime.DashNeedsButtonRelease.Remove(sid);
+     int charge;
+     if (PerkRuntime.DashSecondCharge.TryGetValue(sid, out charge) && charge == 1 && timers != null && waitDashSlot >= 0 && waitDashSlot < timers.Length) {
+      timers[waitDashSlot] = (Fix)100000L;
+     }
+    }
+   }
+
    // Grappling Hook Null Tether: enemy attached to silencing rope cannot use abilities
    if (__instance.body != null && __instance.body.ropeBody != null && __instance.body.ropeBody.enabled) {
     int rIdx = __instance.body.ropeBody.indexInArray;
@@ -394,10 +410,14 @@ namespace BoplDraft {
    }
   }
 
-  // Unified Cooldown Engine + Division-by-Zero Guard
+  // Unified Cooldown Engine + Sandbox No-Cooldowns + Division-by-Zero Guard
   public static void CooldownPostfix(AbilityMonoBehaviour __instance, ref Fix __result) {
    if (!Plugin.Active || Plugin.Match == null || __instance == null) return;
    if (__result <= Fix.Zero) return;
+   if (Plugin.SandboxMode && Plugin.SandboxNoCooldowns && !Plugin.Online) {
+    __result = (Fix)0.05;
+    return;
+   }
    int id = __instance.GetInstanceID();
    string wep; int owner;
    if (!PerkRuntime.AbilityWeaponById.TryGetValue(id, out wep)) return;

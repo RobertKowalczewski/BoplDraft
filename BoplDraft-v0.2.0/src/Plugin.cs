@@ -26,6 +26,7 @@ namespace BoplDraft {
   internal static ConfigEntry<int> Goal;
   internal static ConfigEntry<int> Seed;
   internal static bool SandboxMode;
+  internal static bool SandboxNoCooldowns;
   internal static bool PendingSaveLoad;
   internal static TeamColors CachedTeamColors;
   internal static string Status = "Loading";
@@ -321,8 +322,10 @@ namespace BoplDraft {
       ApplyLoadouts();
       State = DraftPhase.Ready;
       RoundMessage = "Loaded saved match (Round " + Match.Rounds + ")";
-      Log("Loaded saved match on start: Round " + Match.Rounds);
+      Log("Loaded saved match on start: Round=" + Match.Rounds + ", Goal=" + Match.Goal + ", Builds=" + saved.Builds.Count + ", Path=" + DraftConfig.LatestSavePath);
       return false;
+     } else {
+      Log("PendingSaveLoad failed: saved=" + (saved != null) + ", Path=" + DraftConfig.LatestSavePath);
      }
     }
     State = DraftPhase.Initial;

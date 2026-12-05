@@ -610,6 +610,7 @@ namespace BoplDraft {
 
   public static MatchSaveData Deserialize(string text) {
    if (String.IsNullOrEmpty(text)) return null;
+   text = text.TrimStart('\uFEFF');
    var data = new MatchSaveData();
    using (var sr = new StringReader(text)) {
     string line;
@@ -690,13 +691,13 @@ namespace BoplDraft {
    return data.Builds.Count > 0 ? data : null;
   }
 
-  // Saves ONLY the single most recent completed round in BoplDraft_Save_Latest.txt.
-  // Never overwrites the saved match with an empty Round 0 initial draft!
+  // Saves ONLY the single most recent completed, unfinished round in BoplDraft_Save_Latest.txt.
+  // Never overwrites the saved match with an empty Round 0 initial draft or an already-finished match!
   public static void SaveRoundSnapshot(Engine match) {
-   if (match == null || match.Rounds < 1 || String.IsNullOrEmpty(DraftConfig.LatestSavePath)) return;
+   if (match == null || match.Rounds < 1 || match.Finished || String.IsNullOrEmpty(DraftConfig.LatestSavePath)) return;
    try {
     string content = Serialize(match);
-    File.WriteAllText(DraftConfig.LatestSavePath, content, Encoding.UTF8);
+    File.WriteAllText(DraftConfig.LatestSavePath, content, new UTF8Encoding(false));
    } catch { }
   }
 
