@@ -25,6 +25,9 @@ namespace BoplDraft {
   internal static ConfigEntry<bool> Enabled;
   internal static ConfigEntry<int> Goal;
   internal static ConfigEntry<int> Seed;
+  internal static bool SandboxMode;
+  internal static bool PendingSaveLoad;
+  internal static TeamColors CachedTeamColors;
   internal static string Status = "Loading";
   internal static Engine Match;
   internal static readonly Dictionary<string, NamedSprite> Native = new Dictionary<string, NamedSprite>(StringComparer.OrdinalIgnoreCase);
@@ -52,6 +55,9 @@ namespace BoplDraft {
   internal static bool RevealWasInitial;
   internal static float RevealStartedAt;
   internal static float RevealEndsAt;
+  static float roundStartedAt;
+  static readonly Dictionary<int, int> deathsAtRoundStart = new Dictionary<int, int>();
+  static readonly FieldInfo PlayerGamesWonField = AccessTools.Field(typeof(Player), "<GamesWon>k__BackingField");
 
   internal static bool HooksReady { get { return hooksReady; } }
   internal static bool Online { get { return GameLobby.isOnlineGame && !GameLobby.isPlayingAReplay; } }
@@ -114,7 +120,7 @@ namespace BoplDraft {
   public static void MenuPulse() { if (!menuPulseLogged) { menuPulseLogged = true; Diagnostic("Local character select Update reached"); } EnsureDriver("local menu Update", true); }
   public static void OnlineMenuPulse() { if (!onlineMenuPulseLogged) { onlineMenuPulseLogged = true; Diagnostic("Online character select Update reached"); } EnsureDriver("online menu Update", true); }
   public static void LocalMenu() { Diagnostic("Local character select Awake"); Reset(); DraftNet.ResetAll(); initialSpawnAttempted = false; EnsureDriver("local menu Awake", true); }
-  public static void OnlineMenu() { Diagnostic("Online character select Awake"); Reset(); DraftNet.OnEnterOnlineMenu(); initialSpawnAttempted = false; EnsureDriver("online menu Awake", true); }
+  public static void OnlineMenu() { Diagnostic("Online character select Awake"); SandboxMode = false; Reset(); DraftNet.OnEnterOnlineMenu(); initialSpawnAttempted = false; EnsureDriver("online menu Awake", true); }
   public static void OnlineForceStart() { Diagnostic("Online ForceStartGame"); EnsureDriver("online ForceStartGame", true); DraftNet.OnOnlineForceStartGame(); }
 
   public static bool SocketMessagePrefix(NetIdentity identity, IntPtr data, int size) {
@@ -128,7 +134,10 @@ namespace BoplDraft {
    return false;
   }
 
-  public static void LevelInit() { EnsureDriver("level Init", true); }
+  public static void LevelInit(GameSessionHandler __instance) {
+   if (__instance != null && __instance.teamColors != null) CachedTeamColors = __instance.teamColors;
+   EnsureDriver("level Init", true);
+  }
 
   private void Awake() {
    Self = this; logSource = Logger;
@@ -212,7 +221,7 @@ namespace BoplDraft {
   internal static void Error(Exception e) { Trace("ERROR " + e); if (logSource != null) logSource.LogError(e); Status = e.Message; }
   public static void LocalStartPrefix() { }
   public static void LocalStartPostfix() { }
-  public static void SessionInit() { Reset(); initialSpawnAttempted = false; armed = hooksReady && Enabled.Value && !GameLobby.isOnlineGame && !GameLobby.isPlayingAReplay; }
+  public static void SessionInit() { Reset(); initialSpawnAttempted = false; armed = hooksReady && (Enabled.Value || SandboxMode) && !GameLobby.isOnlineGame && !GameLobby.isPlayingAReplay; }
   public static void Leaving() { Reset(); DraftNet.ResetAll(); initialSpawnAttempted = false; }
 
   internal static void Reset() {
@@ -266,11 +275,12 @@ namespace BoplDraft {
 
   public static bool BeforeSpawn(GameSessionHandler __instance) {
    if (!hooksReady || GameLobby.isPlayingAReplay) return true;
+   if (__instance != null && __instance.teamColors != null) CachedTeamColors = __instance.teamColors;
    if (GameLobby.isOnlineGame) {
     if (Match != null) { ResetRoundState(); ApplyLoadouts(); return true; }
     return true;
    }
-   if (!Enabled.Value) return true;
+   if (!Enabled.Value && !SandboxMode) return true;
    if (Match != null) { ResetRoundState(); ApplyLoadouts(); return true; }
    if (initialSpawnAttempted) return true;
    if (!armed && !GameSession.IsInitialized()) return true;
@@ -281,18 +291,66 @@ namespace BoplDraft {
     DraftConfig.LoadOrGenerateConfigFile();
     LoadCatalog();
     var players = Players();
+    if (SandboxMode) {
+     if (players.Count < 1 || players.Count > 4) { Reset(); return true; }
+     var defs = BuildWeaponDefs();
+     int seed = Seed.Value == 0 ? Environment.TickCount : Seed.Value;
+     Match = new Engine(defs, Catalog.Perks, seed, 999);
+     foreach (var p in players.OrderBy(x => x.Id)) {
+      var b = Match.Add(p.Id, p.Team);
+      SeedSandboxWeaponsFromPlayer(b, p);
+     }
+     State = DraftPhase.Fighting;
+     RoundMessage = "Sandbox Mode (Press F9 or TAB to edit build)";
+     ResetRoundState();
+     ApplyLoadouts();
+     Log("Sandbox mode started with " + players.Count + " player(s).");
+     return true;
+    }
     if (players.Count < 2 || players.Count > 4 || players.Select(p => p.Team).Distinct().Count() < 2) { Reset(); return true; }
-    var defs = BuildWeaponDefs();
-    int seed = Seed.Value == 0 ? Environment.TickCount : Seed.Value;
-    Match = new Engine(defs, Catalog.Perks, seed, Math.Max(1, Math.Min(30, Goal.Value)));
+    var draftDefs = BuildWeaponDefs();
+    int draftSeed = Seed.Value == 0 ? Environment.TickCount : Seed.Value;
+    Match = new Engine(draftDefs, Catalog.Perks, draftSeed, Math.Max(1, Math.Min(30, Goal.Value)));
     foreach (var p in players.OrderBy(x => x.Id)) Match.Add(p.Id, p.Team);
     delayedSpawn = __instance;
+    if (PendingSaveLoad) {
+     PendingSaveLoad = false;
+     var saved = MatchSaveManager.LoadLatestSave();
+     if (saved != null && Match.ApplySaveData(saved)) {
+      SyncUnityPlayerStatsFromMatch();
+      ApplyLoadouts();
+      State = DraftPhase.Ready;
+      RoundMessage = "Loaded saved match (Round " + Match.Rounds + ")";
+      Log("Loaded saved match on start: Round " + Match.Rounds);
+      return false;
+     }
+    }
     State = DraftPhase.Initial;
     RoundMessage = "Choose a starting ability";
     StartQueue(Match.Builds.Keys);
-    Log("Initial draft ready. Seed " + seed + "; goal " + Match.Goal);
+    Log("Initial draft ready. Seed " + draftSeed + "; goal " + Match.Goal);
     return false;
    } catch (Exception e) { Error(e); Reset(); return true; }
+  }
+
+  static void SeedSandboxWeaponsFromPlayer(Build b, Player p) {
+   if (b == null || p == null) return;
+   if (p.Abilities != null) {
+    for (int i = 0; i < p.Abilities.Count && b.Weapons.Count < 3; i++) {
+     var ab = p.Abilities[i];
+     if (ab == null) continue;
+     foreach (var kv in Native) {
+      if (kv.Value.associatedGameObject == ab && !b.Equipped(kv.Key)) {
+       b.Weapons.Add(kv.Key);
+       break;
+      }
+     }
+    }
+   }
+   string[] fallback = { "Dash", "Bow", "Grenade" };
+   for (int i = 0; i < fallback.Length && b.Weapons.Count < 3; i++) {
+    if (Native.ContainsKey(fallback[i]) && !b.Equipped(fallback[i])) b.Weapons.Add(fallback[i]);
+   }
   }
 
   internal static void StartQueueInternal(IEnumerable<int> ids) { StartQueue(ids); }
@@ -332,12 +390,11 @@ namespace BoplDraft {
    if (State == DraftPhase.Initial) {
     State = DraftPhase.Ready;
     RoundMessage = "All starting weapons selected";
-    MatchSaveManager.SaveRoundSnapshot(Match);
     return;
    }
    if (State == DraftPhase.Draft) {
     State = DraftPhase.Ready;
-    MatchSaveManager.SaveRoundSnapshot(Match);
+    if (!SandboxMode && Match != null && Match.Rounds >= 1) MatchSaveManager.SaveRoundSnapshot(Match);
     return;
    }
   }
@@ -346,7 +403,15 @@ namespace BoplDraft {
    if (Online) { DraftNet.RequestReroll(); return; }
    if (Turn == null || Replacement != null || (State != DraftPhase.Initial && State != DraftPhase.Draft) || !Match.Reroll(Turn)) return;
    Cards = Match.Offer(Turn, State == DraftPhase.Initial, Cards);
-   HoveredCardIndex = 0;
+   HoveredCardIndex = -1;
+  }
+
+  internal static void Skip() {
+   if (Online) { DraftNet.RequestSkip(); return; }
+   if (Turn == null || State != DraftPhase.Draft) return;
+   Replacement = null;
+   Match.Skip(Turn);
+   Advance();
   }
 
   internal static void Pick(int index) {
@@ -389,12 +454,79 @@ namespace BoplDraft {
    finally { transitioning = false; }
   }
 
+  internal static void SyncUnityPlayerStatsFromMatch() {
+   if (Match == null) return;
+   var list = PlayerHandler.Get() != null ? PlayerHandler.Get().PlayerList() : null;
+   if (list == null) return;
+   for (int i = 0; i < list.Count; i++) {
+    var p = list[i];
+    Build b;
+    if (!Match.Builds.TryGetValue(p.Id, out b)) continue;
+    p.Kills = b.Kills;
+    p.KillsAtStartOfRound = b.Kills;
+    p.Deaths = b.Deaths;
+    deathsAtRoundStart[p.Id] = b.Deaths;
+    if (PlayerGamesWonField != null) PlayerGamesWonField.SetValue(p, Match.Score(b.Team));
+   }
+  }
+
+  internal static void SyncMatchStatsFromUnityPlayers() {
+   if (Match == null) return;
+   var list = PlayerHandler.Get() != null ? PlayerHandler.Get().PlayerList() : null;
+   if (list == null) return;
+   for (int i = 0; i < list.Count; i++) {
+    var p = list[i];
+    Build b;
+    if (!Match.Builds.TryGetValue(p.Id, out b)) continue;
+    b.Kills = Math.Max(b.Kills, p.Kills);
+    b.Deaths = Math.Max(b.Deaths, p.Deaths);
+   }
+  }
+
+  internal static void RevertRoundPlayerStats() {
+   var list = PlayerHandler.Get() != null ? PlayerHandler.Get().PlayerList() : null;
+   if (list == null) return;
+   for (int i = 0; i < list.Count; i++) {
+    var p = list[i];
+    p.Kills = p.KillsAtStartOfRound;
+    int preDeaths;
+    if (deathsAtRoundStart.TryGetValue(p.Id, out preDeaths)) p.Deaths = preDeaths;
+    if (Match != null) {
+     Build b;
+     if (Match.Builds.TryGetValue(p.Id, out b)) {
+      b.Kills = p.Kills;
+      b.Deaths = p.Deaths;
+     }
+    }
+   }
+  }
+
+  internal static void RestartCurrentRound(bool advanceLevel = false) {
+   if (!Active || Match == null) return;
+   if (Online) {
+    DraftNet.HostRestartCurrentRound();
+    return;
+   }
+   try {
+    RevertRoundPlayerStats();
+    pendingWinner = null;
+    delayedSpawn = null;
+    if (WinnerTriangleCanvas.instance != null) WinnerTriangleCanvas.instance.gameObject.SetActive(false);
+    if (advanceLevel) GameSession.RandomBagLevel();
+    ResetRoundState();
+    ApplyLoadouts();
+    State = DraftPhase.Fighting;
+    RunLoadNextLevelScene();
+    Diagnostic("Local round restarted" + (advanceLevel ? " (next arena)" : ""));
+   } catch (Exception e) { Error(e); }
+  }
+
   internal static void Continue(bool forceStart = false) {
    if (!Active || (State != DraftPhase.Ready && State != DraftPhase.Complete)) return;
    if (Online) { DraftNet.RequestReadyContinue(forceStart); return; }
    try {
     if (State == DraftPhase.Complete) { transitioning = true; GameSessionHandler.LoadAbilitySelectScene(); Reset(); return; }
-    MatchSaveManager.SaveRoundSnapshot(Match);
+    if (!SandboxMode && Match.Rounds >= 1) MatchSaveManager.SaveRoundSnapshot(Match);
     ApplyLoadouts();
     State = DraftPhase.Fighting;
     if (delayedSpawn != null) { var h = delayedSpawn; delayedSpawn = null; startSpawn.Invoke(h, null); }
@@ -426,6 +558,10 @@ namespace BoplDraft {
     EnsureDriver("native results", true);
     if (driver == null || !driver.HasTicked || !driver.HasRendered) { Reset(); initialSpawnAttempted = true; return; }
     var winner = pendingWinner; pendingWinner = null;
+    if (SandboxMode && !Online) {
+     RestartCurrentRound(false);
+     return;
+    }
     if (Online) { DraftNet.OnLocalResultsReady(winner); return; }
     FinishRound(winner);
    } catch (Exception e) { Error(e); Reset(); initialSpawnAttempted = true; }
@@ -434,8 +570,14 @@ namespace BoplDraft {
   internal static void FinishRoundInternal(int? winner) { FinishRound(winner); }
 
   static void FinishRound(int? winner) {
+   SyncMatchStatsFromUnityPlayers();
+   if (roundStartedAt > 0.01f) {
+    Match.RecordRoundDuration(Time.realtimeSinceStartup - roundStartedAt);
+    roundStartedAt = 0f;
+   }
    Match.EndRound(winner);
-   MatchSaveManager.SaveRoundSnapshot(Match);
+   SyncUnityPlayerStatsFromMatch();
+   if (!SandboxMode && Match.Rounds >= 1) MatchSaveManager.SaveRoundSnapshot(Match);
    RoundMessage = winner.HasValue ? ("Team " + (winner.Value + 1) + " wins round " + Match.Rounds) : ("Round " + Match.Rounds + " / draw");
    if (Match.Finished) { State = DraftPhase.Complete; return; }
    State = DraftPhase.Draft;
@@ -444,9 +586,12 @@ namespace BoplDraft {
 
   public static void AfterSpawn() {
    if (!Active || Match == null) return;
+   roundStartedAt = Time.realtimeSinceStartup;
    PerkRuntime.EnsureTicker();
    try {
+    deathsAtRoundStart.Clear();
     foreach (var p in Players()) {
+     deathsAtRoundStart[p.Id] = p.Deaths;
      Build b;
      if (!Match.Builds.TryGetValue(p.Id, out b)) continue;
      for (int i = 0; i < p.CurrentAbilities.Count && i < b.Weapons.Count; i++) {

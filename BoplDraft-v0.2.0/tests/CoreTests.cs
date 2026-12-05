@@ -146,9 +146,9 @@ public static class CoreTests {
    Check(Math.Abs(DraftConfig.Settings.Weight3W_Common - 50.0) < 1e-6, "Legacy CSV weight override applied");
    DraftConfig.ResetAllToDefaults();
 
-   // Test per-round Save & Quick-Load round-trip + PerkOrder recency tracking (newest on top)
+   // Test latest-round Save & Load round-trip + PerkOrder + Recap Stats + ID/Team remapping
    var saveEng = new Engine(weapons, Catalog.Perks, 777, 12);
-   var sa = saveEng.Add(1, 0); var sb = saveEng.Add(2, 1);
+   var sa = saveEng.Add(1, 0); var sb = saveEng.Add(3, 2);
    saveEng.Choose(sa, new Card(Kind.Weapon, "Rock"));
    saveEng.Choose(sa, new Card(Kind.Perk, "gen_move_speed"));
    saveEng.Choose(sa, new Card(Kind.Perk, "rock_wrap"));
@@ -156,15 +156,26 @@ public static class CoreTests {
    var recency = sa.OrderedPerkIds();
    Check(recency.Count == 2 && recency[0] == "gen_move_speed" && recency[1] == "rock_wrap", "most recent perk on top");
    saveEng.Choose(sb, new Card(Kind.Weapon, "Beam"));
-   saveEng.EndRound(0); saveEng.EndRound(0);
+   saveEng.Skip(sb);
+   sa.Kills = 4; sa.Deaths = 1; sb.Kills = 1; sb.Deaths = 4;
+   saveEng.RecordRoundDuration(14.5f);
+   saveEng.EndRound(0);
+   saveEng.RecordRoundDuration(9.2f);
+   saveEng.EndRound(0);
+   saveEng.EndRound(null); // draw!
+   Check(saveEng.Draws == 1 && Math.Abs(saveEng.FastestRoundSeconds - 9.2f) < 1e-4f && Math.Abs(saveEng.LongestRoundSeconds - 14.5f) < 1e-4f, "match duration & draw stats");
    string saveTxt = MatchSaveManager.Serialize(saveEng);
    var loaded = MatchSaveManager.Deserialize(saveTxt);
-   Check(loaded != null && loaded.Round == 2 && loaded.Goal == 12 && loaded.Scores[0] == 2, "save deserialized");
+   Check(loaded != null && loaded.Round == 3 && loaded.Goal == 12 && loaded.Scores[0] == 2 && loaded.Draws == 1, "save deserialized with stats");
+   // Load into a match with DIFFERENT player ID & team for player 2 (P2 Team 1 instead of P3 Team 2)
    var loadTarget = new Engine(weapons, Catalog.Perks, 1, 10);
    loadTarget.Add(1, 0); loadTarget.Add(2, 1);
-   Check(loadTarget.ApplySaveData(loaded), "ApplySaveData succeeded");
+   Check(loadTarget.ApplySaveData(loaded), "ApplySaveData succeeded with ID/team remap");
    var loadedRecency = loadTarget.Builds[1].OrderedPerkIds();
-   Check(loadTarget.Rounds == 2 && loadTarget.Builds[1].Equipped("Rock") && loadTarget.Builds[1].Level("rock_wrap") == 1 && loadTarget.Builds[2].Credits == 2, "loaded state matches");
+   Check(loadTarget.Rounds == 3 && loadTarget.Draws == 1 && Math.Abs(loadTarget.FastestRoundSeconds - 9.2f) < 1e-3f, "loaded match stats");
+   Check(loadTarget.Builds[1].Equipped("Rock") && loadTarget.Builds[1].Level("rock_wrap") == 1 && loadTarget.Builds[1].Kills == 4, "loaded P1 state matches");
+   Check(loadTarget.Builds[2].Equipped("Beam") && loadTarget.Builds[2].Credits == 2 && loadTarget.Builds[2].SkipsUsed == 1 && loadTarget.Builds[2].Deaths == 4, "loaded remapped P2 state matches");
+   Check(loadTarget.Score(0) == 2 && loadTarget.Score(1) == 0, "loaded remapped team scores match");
    Check(loadedRecency.Count == 2 && loadedRecency[0] == "gen_move_speed" && loadedRecency[1] == "rock_wrap", "save/load preserves recency order");
 
    // Fuzz 600 randomized matches validating offers, exclusivity, rarity distribution, weapon-unique visibility, and slots
@@ -219,12 +230,20 @@ public static class CoreTests {
    hb.Weapons.Add("Bow");
    hb.Levels["bow_cd"] = 2; hb.RecordPerkPicked("bow_cd");
    hb.Levels["bow_speed"] = 300; hb.RecordPerkPicked("bow_speed"); // > byte.MaxValue & most recent!
-   hb.Losses = 7; hb.Credits = 4;
+   hb.Losses = 7; hb.Credits = 4; hb.Kills = 9; hb.Deaths = 3; hb.RerollsUsed = 2; hb.SkipsUsed = 1;
+   highEng.Draws = 2; highEng.RecordRoundDuration(8.5f);
    var snapIn = DraftSnapshot.Capture(highEng, 999, 5, DraftPhase.Reveal, 1, new[] { 2 }, new[] { new Card(Kind.Perk, "bow_speed") }, "msg", 0x02, 0, 0, false);
    var snapOut = DraftProtocol.DecodeSnapshot(DraftProtocol.EncodeSnapshot(snapIn, orderedWeapons), orderedWeapons);
    Check(snapOut.Phase == DraftPhase.Reveal && snapOut.PickedIndex == 0 && snapOut.HoveredIndex == 0, "reveal & hover snapshot fields");
-   Check(snapOut.Builds[0].Levels["bow_speed"] == 300 && snapOut.Builds[0].Losses == 7, "ushort level & losses preserved");
+   Check(snapOut.Draws == 2 && Math.Abs(snapOut.FastestRoundSeconds - 8.5f) < 1e-4f, "snapshot recap match stats preserved");
+   Check(snapOut.Builds[0].Levels["bow_speed"] == 300 && snapOut.Builds[0].Losses == 7 && snapOut.Builds[0].Kills == 9 && snapOut.Builds[0].SkipsUsed == 1, "ushort level, losses, and recap stats preserved");
    Check(snapOut.Builds[0].PerkOrder.Count == 2 && snapOut.Builds[0].PerkOrder[0] == "bow_speed" && snapOut.Builds[0].PerkOrder[1] == "bow_cd", "network snapshot preserves perk recency order");
+   var srIn = new StartRoundPacket { MatchId = 999, RoundNumber = 4, LevelIndex = 3, FrameBufferSize = 8, SimSeed = 12345u, IsRestart = true, Snapshot = snapIn };
+   var srOut = DraftProtocol.DecodeStartRound(DraftProtocol.EncodeStartRound(srIn, orderedWeapons), orderedWeapons);
+   Check(srOut.IsRestart && srOut.LevelIndex == 3 && srOut.SimSeed == 12345u, "StartRoundPacket IsRestart preserved");
+   var skipActIn = new DraftActionPacket { MatchId = 999, StateSeq = 5, Kind = DraftActionKind.SkipPick, Arg1 = -1, Arg2 = -1 };
+   var skipActOut = DraftProtocol.DecodeAction(DraftProtocol.EncodeAction(skipActIn));
+   Check(skipActOut.Kind == DraftActionKind.SkipPick, "SkipPick action packet round-trip");
 
    Console.WriteLine("PASS: " + checks + " assertions, " + Catalog.Perks.Count + " perks verified, " + drafts + " drafts tested (C=" + commonHits + ", R=" + rareHits + ", U=" + uniqueHits + ", W=" + weaponHits + ")");
    return 0;

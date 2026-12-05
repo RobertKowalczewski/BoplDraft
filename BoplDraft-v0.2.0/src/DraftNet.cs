@@ -414,13 +414,27 @@ namespace BoplDraft {
      var defs = Plugin.BuildWeaponDefs();
      Plugin.Match = new Engine(defs, Catalog.Perks, seed, goal);
      foreach (var p in players.OrderBy(x => x.Id)) Plugin.Match.Add(p.Id, p.Team);
-     Plugin.State = DraftPhase.Initial;
-     Plugin.RoundMessage = "Choose a starting ability";
-     Plugin.StartQueueInternal(Plugin.Match.Builds.Keys);
+     bool loadedSaved = false;
+     if (Plugin.PendingSaveLoad) {
+      Plugin.PendingSaveLoad = false;
+      var saved = MatchSaveManager.LoadLatestSave();
+      if (saved != null && Plugin.Match.ApplySaveData(saved)) {
+       Plugin.SyncUnityPlayerStatsFromMatch();
+       Plugin.ApplyLoadoutsInternal();
+       Plugin.State = DraftPhase.Ready;
+       Plugin.RoundMessage = "Loaded saved match (Round " + Plugin.Match.Rounds + ")";
+       loadedSaved = true;
+      }
+     }
+     if (!loadedSaved) {
+      Plugin.State = DraftPhase.Initial;
+      Plugin.RoundMessage = "Choose a starting ability";
+      Plugin.StartQueueInternal(Plugin.Match.Builds.Keys);
+     }
      Broadcast(DraftMsgType.ConfigSync, DraftConfig.EncodeConfigSync());
      var snap = CaptureCurrentSnapshot();
      Broadcast(DraftMsgType.MatchInit, DraftProtocol.EncodeSnapshot(snap, Plugin.Match.Weapons));
-     Plugin.Diagnostic("Online initial draft started as Host. matchId=" + CurrentMatchId + "; seed=" + seed + "; goal=" + goal + "; localP=" + LocalPlayerId);
+     Plugin.Diagnostic("Online match started as Host. matchId=" + CurrentMatchId + "; loadedSave=" + loadedSaved + "; seed=" + seed + "; goal=" + goal + "; localP=" + LocalPlayerId);
     } catch (Exception e) {
      Plugin.Error(e); Plugin.Reset();
     }
@@ -494,6 +508,8 @@ namespace BoplDraft {
    if (!Plugin.Active || Plugin.Match == null || save == null) return;
    if (Plugin.Online && !IsHost) return;
    if (!Plugin.Match.ApplySaveData(save)) return;
+   Plugin.SyncUnityPlayerStatsFromMatch();
+   Plugin.ApplyLoadoutsInternal();
    Plugin.Queue.Clear();
    Plugin.Turn = null;
    Plugin.Cards = new List<Card>();
@@ -502,8 +518,11 @@ namespace BoplDraft {
    Plugin.PickedCardIndex = -1;
    ReadyMask = 0;
    Plugin.State = DraftPhase.Ready;
-   Plugin.RoundMessage = "Loaded saved state (Round " + Plugin.Match.Rounds + ")";
-   if (Plugin.Online && IsHost) BroadcastCurrentState();
+   Plugin.RoundMessage = "Loaded saved match (Round " + Plugin.Match.Rounds + ")";
+   if (Plugin.Online && IsHost) {
+    BroadcastConfigSync();
+    BroadcastCurrentState();
+   }
   }
 
   static void ApplyAuthoritativeSnapshot(DraftSnapshot snap, bool isInit) {
@@ -568,6 +587,13 @@ namespace BoplDraft {
    SendOrExecuteAction(DraftActionKind.Reroll, -1, -1);
   }
 
+  internal static void RequestSkip() {
+   if (!Plugin.Online || Plugin.Match == null || Plugin.Turn == null || Plugin.Turn.Id != LocalPlayerId) return;
+   if (Plugin.State != DraftPhase.Draft) return;
+   Plugin.Replacement = null;
+   SendOrExecuteAction(DraftActionKind.SkipPick, -1, -1);
+  }
+
   internal static void RequestReadyContinue(bool forceStart) {
    if (!Plugin.Online || Plugin.Match == null) return;
    if (Plugin.State != DraftPhase.Ready && Plugin.State != DraftPhase.Complete) return;
@@ -604,8 +630,17 @@ namespace BoplDraft {
    if (pkt.Kind == DraftActionKind.Reroll) {
     if (!Plugin.Match.Reroll(Plugin.Turn)) return;
     Plugin.Cards = Plugin.Match.Offer(Plugin.Turn, Plugin.State == DraftPhase.Initial, Plugin.Cards);
-    Plugin.HoveredCardIndex = 0;
+    Plugin.HoveredCardIndex = -1;
     Plugin.Diagnostic("Online P" + Plugin.Turn.Id + " rerolled; credits=" + Plugin.Turn.Credits);
+    BroadcastCurrentState();
+    return;
+   }
+   if (pkt.Kind == DraftActionKind.SkipPick) {
+    if (Plugin.State != DraftPhase.Draft) return;
+    Plugin.Match.Skip(Plugin.Turn);
+    ReadyMask = 0;
+    Plugin.Diagnostic("Online P" + Plugin.Turn.Id + " skipped perk pick");
+    Plugin.AdvanceInternal();
     BroadcastCurrentState();
     return;
    }
@@ -674,9 +709,37 @@ namespace BoplDraft {
    BroadcastCurrentState();
   }
 
+  internal static void HostRestartCurrentRound() {
+   if (!IsHost || !Plugin.Online || !Plugin.Active || Plugin.Match == null) return;
+   if (Plugin.State != DraftPhase.Fighting && Plugin.State != DraftPhase.Settling && Plugin.State != DraftPhase.SettlingWait) return;
+   Plugin.RevertRoundPlayerStats();
+   byte levelIdx = GameSession.CurrentLevel();
+   int fbRaw = Host.CurrentDelayBufferSize > 0 ? Host.CurrentDelayBufferSize : (SteamManager.instance != null ? SteamManager.instance.startFrameBuffer : 8);
+   byte fb = (byte)Math.Max(1, Math.Min(32, fbRaw));
+   uint simSeed = (uint)(Environment.TickCount ^ (CurrentMatchId * 53 + Plugin.Match.Rounds * 997 + CurrentStateSeq * 29));
+   if (simSeed == 0u) simSeed = 1u;
+   CurrentStateSeq++;
+   ReadyMask = 0;
+   RoundReachedPlayers.Clear();
+   pendingOnlineWinner = null;
+   var snap = DraftSnapshot.Capture(Plugin.Match, CurrentMatchId, CurrentStateSeq, DraftPhase.Fighting, 0, null, null, "", 0, -1, -1, false);
+   var pkt = new StartRoundPacket {
+    MatchId = CurrentMatchId,
+    RoundNumber = Plugin.Match.Rounds + 1,
+    LevelIndex = levelIdx,
+    FrameBufferSize = fb,
+    SimSeed = simSeed,
+    IsRestart = true,
+    Snapshot = snap
+   };
+   Broadcast(DraftMsgType.StartRound, DraftProtocol.EncodeStartRound(pkt, Plugin.Match.Weapons));
+   Plugin.Diagnostic("Host restarting online round " + pkt.RoundNumber + " on level " + levelIdx);
+   ExecuteStartRound(pkt);
+  }
+
   static void HostStartNextRound() {
    if (!IsHost || Plugin.Match == null) return;
-   MatchSaveManager.SaveRoundSnapshot(Plugin.Match);
+   if (Plugin.Match.Rounds >= 1) MatchSaveManager.SaveRoundSnapshot(Plugin.Match);
    byte levelIdx = 0;
    if (Plugin.Match.Rounds > 0) {
     levelIdx = GameSession.CurrentLevel();
@@ -695,6 +758,7 @@ namespace BoplDraft {
     LevelIndex = levelIdx,
     FrameBufferSize = fb,
     SimSeed = simSeed,
+    IsRestart = false,
     Snapshot = snap
    };
    Broadcast(DraftMsgType.StartRound, DraftProtocol.EncodeStartRound(pkt, Plugin.Match.Weapons));
@@ -703,7 +767,9 @@ namespace BoplDraft {
 
   static void ExecuteStartRound(StartRoundPacket pkt) {
    try {
+    if (pkt.IsRestart) Plugin.RevertRoundPlayerStats();
     ApplyAuthoritativeSnapshot(pkt.Snapshot, false);
+    Plugin.SyncUnityPlayerStatsFromMatch();
     var list = PlayerHandler.Get().PlayerList();
     for (int i = list.Count - 1; i >= 0; i--) {
      if (!IsPlayerConnected(list[i])) list.RemoveAt(i);
@@ -724,7 +790,7 @@ namespace BoplDraft {
     RoundReachedPlayers.Clear();
     ReadyMask = 0;
     Plugin.State = DraftPhase.Fighting;
-    Plugin.Diagnostic("Starting online round " + pkt.RoundNumber + ": level=" + pkt.LevelIndex + ", seed=" + pkt.SimSeed);
+    Plugin.Diagnostic((pkt.IsRestart ? "Restarting" : "Starting") + " online round " + pkt.RoundNumber + ": level=" + pkt.LevelIndex + ", seed=" + pkt.SimSeed);
     Plugin.RunLoadNextLevelScene();
     if (!WinnerTriangleCanvas.HasBeenSpawned) SceneManager.LoadScene("winnerTriangle", LoadSceneMode.Additive);
    } catch (Exception e) {

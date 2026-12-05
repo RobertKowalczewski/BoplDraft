@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
 using UnityEngine;
 using UnityEngine.InputSystem;
@@ -8,41 +7,48 @@ using UnityEngine.InputSystem;
 namespace BoplDraft {
  public sealed class DraftUI : MonoBehaviour {
   static readonly Color Ink = new Color32(13, 20, 30, 255);
-  static readonly Color Panel = new Color32(26, 39, 50, 255);
-  static readonly Color CardBg = new Color32(39, 53, 67, 255);
+  static readonly Color Panel = new Color32(25, 38, 50, 255);
+  static readonly Color CardBg = new Color32(38, 52, 66, 255);
   static readonly Color Muted = new Color32(169, 190, 204, 255);
   static readonly Color White = new Color32(246, 250, 247, 255);
   static readonly Color Mint = new Color32(133, 238, 189, 255);
-  static readonly Color Coral = new Color32(255, 162, 143, 255);
+  static readonly Color Coral = new Color32(255, 146, 128, 255);
   static readonly Color Gold = new Color32(255, 202, 105, 255);
   static readonly Color[] RarityColors = {
    new Color32(181, 196, 211, 255), // Common
    new Color32(142, 152, 255, 255), // Rare
    new Color32(255, 202, 105, 255)  // Unique
   };
-  static readonly Color[] PlayerColors = {
-   new Color32(255, 174, 94, 255),
-   new Color32(113, 200, 255, 255),
-   new Color32(158, 225, 132, 255),
-   new Color32(224, 150, 245, 255)
+  static readonly Color[] FallbackTeamColors = {
+   new Color32(84, 168, 255, 255),
+   new Color32(255, 114, 102, 255),
+   new Color32(124, 219, 128, 255),
+   new Color32(255, 206, 86, 255)
   };
 
-  bool settings, inspector, stylesReady;
+  bool settings, inspector, sandboxEditor, confirmRestartRound, stylesReady;
   int focus = -1, lastTurn = -1;
   bool usingKeyboardNav;
   Vector2 lastMousePos = new Vector2(-9999f, -9999f);
   DraftPhase lastPhase;
   Card lastReplacement;
   readonly Vector2[] inspectScrolls = new Vector2[4];
+  Vector2 sandboxPerkScroll;
+  int sandboxPlayerId = 1;
+  string sandboxFilter = "EQUIPPED";
+
   GUIStyle title, subtitle, label, small, center, body, button, selected;
-  Texture2D white, backdrop, roundedTexture;
-  GUIStyle roundedStyle;
+  Texture2D white, backdrop, roundedTexture, pillTexture, tinyPillTexture;
+  Texture2D boplOutlineTex, boplBodyTex, boplShadowTex, boplHighlightTex, boplEyesTex;
+  GUIStyle roundedStyle, pillStyle, tinyPillStyle;
   readonly Dictionary<string, GUIStyle> textStyles = new Dictionary<string, GUIStyle>();
+
   float lastNav;
   string error = "";
   string configNotice = "";
-  int saveFileCursor;
-  List<string> cachedSaveFiles = new List<string>();
+  string cachedSaveSummary = "";
+  bool cachedHasSave;
+  int cachedSaveRound;
   System.Action pending;
   internal bool HasTicked { get; private set; }
   internal bool HasRendered { get; private set; }
@@ -51,23 +57,39 @@ namespace BoplDraft {
 
   public void Awake() { Plugin.Diagnostic("Draft UI Awake reached"); }
   public void OnEnable() { Plugin.Diagnostic("Draft UI OnEnable reached"); }
-  public void Start() { Plugin.Diagnostic("Draft UI Start reached"); }
+  public void Start() { Plugin.Diagnostic("Draft UI Start reached"); RefreshSaveInfo(); }
   public void OnDestroy() {
-   if (roundedTexture != null) Destroy(roundedTexture);
-   if (backdrop != null) Destroy(backdrop);
+   DestroyTex(roundedTexture);
+   DestroyTex(pillTexture);
+   DestroyTex(tinyPillTexture);
+   DestroyTex(backdrop);
+   DestroyTex(boplOutlineTex);
+   DestroyTex(boplBodyTex);
+   DestroyTex(boplShadowTex);
+   DestroyTex(boplHighlightTex);
+   DestroyTex(boplEyesTex);
    Plugin.Diagnostic("Draft UI destroyed");
   }
 
-  void RefreshSaveList() {
-   cachedSaveFiles = MatchSaveManager.ListSavedFiles();
-   if (saveFileCursor >= cachedSaveFiles.Count) saveFileCursor = 0;
+  static void DestroyTex(Texture2D t) { if (t != null) Destroy(t); }
+
+  void RefreshSaveInfo() {
+   cachedHasSave = MatchSaveManager.HasLatestSave();
+   if (cachedHasSave) {
+    var d = MatchSaveManager.LoadLatestSave();
+    cachedSaveRound = d != null ? d.Round : 0;
+    cachedSaveSummary = MatchSaveManager.DescribeLatestSave();
+   } else {
+    cachedSaveRound = 0;
+    cachedSaveSummary = "No saved match found";
+   }
   }
 
   void ToggleSettings(string source) {
    if (Plugin.Modal || (Plugin.Active && !GameSession.inMenus) || lastToggleFrame == Time.frameCount) return;
    lastToggleFrame = Time.frameCount;
    settings = !settings;
-   if (settings) RefreshSaveList();
+   if (settings) RefreshSaveInfo();
    Plugin.Diagnostic("Settings " + (settings ? "opened" : "closed") + " via " + source);
   }
 
@@ -79,15 +101,26 @@ namespace BoplDraft {
     var k = Keyboard.current;
     bool toggle = k != null && k.f8Key.wasPressedThisFrame;
     bool tab = k != null && k.tabKey.wasPressedThisFrame;
+    bool f9 = k != null && k.f9Key.wasPressedThisFrame;
     if (toggle) ToggleSettings("Input System F8");
     if (!toggle) {
      try { if (Input.GetKeyDown(KeyCode.F8)) ToggleSettings("legacy F8"); }
      catch (Exception e) { if (!legacyError) { legacyError = true; Plugin.Diagnostic("Legacy input unavailable: " + e.Message); } }
     }
-    if (tab && Plugin.Active && Plugin.Match != null) inspector = !inspector;
-    if (!Plugin.Active) { inspector = false; return; }
+    if (tab && Plugin.Active && Plugin.Match != null) {
+     inspector = !inspector;
+     if (!inspector) confirmRestartRound = false;
+     if (inspector) sandboxEditor = false;
+    }
+    if (f9 && Plugin.Active && Plugin.SandboxMode && !Plugin.Online && Plugin.Match != null) {
+     sandboxEditor = !sandboxEditor;
+     if (sandboxEditor) { inspector = false; confirmRestartRound = false; EnsureValidSandboxPlayer(); }
+    }
+    if (!Plugin.Active) { inspector = false; sandboxEditor = false; confirmRestartRound = false; return; }
     if (!Plugin.Modal) return;
     settings = false;
+    sandboxEditor = false;
+    if (Plugin.State != DraftPhase.Fighting) confirmRestartRound = false;
     if (Plugin.State == DraftPhase.Syncing || Plugin.State == DraftPhase.SettlingWait || Plugin.State == DraftPhase.Reveal) return;
     if ((Plugin.State == DraftPhase.Initial || Plugin.State == DraftPhase.Draft) && !DraftNet.CanLocalAct) return;
 
@@ -95,17 +128,18 @@ namespace BoplDraft {
     if (id != lastTurn || lastPhase != Plugin.State || lastReplacement != Plugin.Replacement) {
      focus = -1; usingKeyboardNav = false;
      lastTurn = id; lastPhase = Plugin.State; lastReplacement = Plugin.Replacement;
-     if (Plugin.State == DraftPhase.Ready) RefreshSaveList();
+     if (Plugin.State == DraftPhase.Initial || Plugin.State == DraftPhase.Ready) RefreshSaveInfo();
     }
     if (inspector) return;
     int count = NavigationCount();
     if (count <= 0) return;
-    int delta = 0; bool choose = false, reroll = false, back = false;
+    int delta = 0; bool choose = false, reroll = false, skip = false, back = false;
     if (k != null) {
      if (k.leftArrowKey.wasPressedThisFrame || k.upArrowKey.wasPressedThisFrame) delta = -1;
      if (k.rightArrowKey.wasPressedThisFrame || k.downArrowKey.wasPressedThisFrame) delta = 1;
      choose = k.enterKey.wasPressedThisFrame || k.numpadEnterKey.wasPressedThisFrame;
      reroll = k.rKey.wasPressedThisFrame;
+     skip = k.sKey.wasPressedThisFrame;
      back = k.backspaceKey.wasPressedThisFrame;
      if (Plugin.State == DraftPhase.Initial || Plugin.State == DraftPhase.Draft) {
       if (Plugin.Replacement == null) {
@@ -131,6 +165,7 @@ namespace BoplDraft {
     if (Time.realtimeSinceStartup - lastNav < 0.16f) return;
     if (back && Plugin.Replacement != null) { Plugin.Replacement = null; lastNav = Time.realtimeSinceStartup; return; }
     if (reroll && (Plugin.State == DraftPhase.Initial || Plugin.State == DraftPhase.Draft) && Plugin.Replacement == null) { Plugin.Reroll(); lastNav = Time.realtimeSinceStartup; return; }
+    if (skip && Plugin.State == DraftPhase.Draft && Plugin.Replacement == null) { Plugin.Skip(); lastNav = Time.realtimeSinceStartup; return; }
     if (choose) {
      int target = focus >= 0 ? focus : (Plugin.State == DraftPhase.Ready || Plugin.State == DraftPhase.Complete ? 0 : -1);
      if (target >= 0) { Activate(target); lastNav = Time.realtimeSinceStartup; }
@@ -140,13 +175,21 @@ namespace BoplDraft {
    }
   }
 
+  void EnsureValidSandboxPlayer() {
+   if (Plugin.Match == null || Plugin.Match.Builds.Count == 0) return;
+   if (!Plugin.Match.Builds.ContainsKey(sandboxPlayerId)) {
+    sandboxPlayerId = Plugin.Match.Builds.Keys.OrderBy(x => x).First();
+   }
+  }
+
   void QueueUI(System.Action a) { if (pending == null) pending = a; }
 
   int NavigationCount() {
    if (Plugin.State == DraftPhase.Ready || Plugin.State == DraftPhase.Complete) return 1;
    if (Plugin.Turn == null) return 0;
    if (Plugin.Replacement != null) return Plugin.Turn.Weapons.Count + 1;
-   return Plugin.Cards.Count + (Plugin.Turn.Credits > 0 ? 1 : 0);
+   int extras = (Plugin.Turn.Credits > 0 ? 1 : 0) + (Plugin.State == DraftPhase.Draft ? 1 : 0);
+   return Plugin.Cards.Count + extras;
   }
 
   void Activate(int index) {
@@ -157,8 +200,13 @@ namespace BoplDraft {
     Plugin.Commit(Plugin.Replacement, index);
     return;
    }
-   if (index >= Plugin.Cards.Count) { Plugin.Reroll(); return; }
-   Plugin.Pick(index);
+   if (index < Plugin.Cards.Count) { Plugin.Pick(index); return; }
+   int offset = index - Plugin.Cards.Count;
+   if (Plugin.Turn.Credits > 0) {
+    if (offset == 0) { Plugin.Reroll(); return; }
+    offset--;
+   }
+   if (Plugin.State == DraftPhase.Draft && offset == 0) Plugin.Skip();
   }
 
   GUIStyle Text(int size, Color color, TextAnchor anchor, bool bold = false) {
@@ -176,16 +224,17 @@ namespace BoplDraft {
    return style;
   }
 
-  Texture2D MakeRounded() {
-   int n = 40, rad = 12;
-   var t = new Texture2D(n, n, TextureFormat.RGBA32, false);
-   var px = new Color[n * n];
-   for (int y = 0; y < n; y++)
-    for (int x = 0; x < n; x++) {
-     float dx = Mathf.Max(0, rad - Mathf.Min(x, n - 1 - x));
-     float dy = Mathf.Max(0, rad - Mathf.Min(y, n - 1 - y));
+  Texture2D MakeRounded(int size, int rad) {
+   var t = new Texture2D(size, size, TextureFormat.RGBA32, false);
+   t.wrapMode = TextureWrapMode.Clamp;
+   t.filterMode = FilterMode.Bilinear;
+   var px = new Color[size * size];
+   for (int y = 0; y < size; y++)
+    for (int x = 0; x < size; x++) {
+     float dx = Mathf.Max(0, rad - Mathf.Min(x, size - 1 - x));
+     float dy = Mathf.Max(0, rad - Mathf.Min(y, size - 1 - y));
      float a = Mathf.Clamp01(rad + 0.5f - Mathf.Sqrt(dx * dx + dy * dy));
-     px[y * n + x] = new Color(1, 1, 1, a);
+     px[y * size + x] = new Color(1, 1, 1, a);
     }
    t.SetPixels(px); t.Apply(); return t;
   }
@@ -198,20 +247,117 @@ namespace BoplDraft {
     for (int x = 0; x < w; x++) {
      float a = x / (float)w, b = y / (float)h;
      Color c = Color.Lerp(new Color32(10, 19, 30, 255), new Color32(25, 52, 61, 255), Mathf.Clamp01(0.65f * b + 0.25f * a));
-     if ((x % 12 == 0) && (y % 12 == 0)) c = Color.Lerp(c, new Color32(103, 157, 154, 255), 0.18f);
+     if ((x % 12 == 0) && (y % 12 == 0)) c = Color.Lerp(c, new Color32(103, 157, 154, 255), 0.16f);
      px[y * w + x] = c;
     }
    t.SetPixels(px); t.Apply(); return t;
   }
 
+  // Classic plump Bopl slime silhouette SDF in normalized [-1..1] space (y up)
+  static float BoplSdf(float nx, float ny) {
+   // Slightly wider at base, cute dome top, flat-ish bouncy bottom
+   float widen = ny < 0f ? (1f - 0.14f * ny) : (1f - 0.06f * ny);
+   float ex = nx / (0.86f * widen);
+   float ey = (ny - 0.04f) / 0.78f;
+   float dome = Mathf.Sqrt(ex * ex + ey * ey) - 1f;
+   float bottomCut = -0.66f - ny;
+   // Smooth max between dome and flat bottom
+   float k = 0.16f;
+   float h = Mathf.Clamp01(0.5f + 0.5f * (bottomCut - dome) / k);
+   return Mathf.Lerp(dome, bottomCut, h) + k * h * (1f - h);
+  }
+
+  void BuildBoplTextures() {
+   const int n = 64;
+   boplOutlineTex = new Texture2D(n, n, TextureFormat.RGBA32, false);
+   boplBodyTex = new Texture2D(n, n, TextureFormat.RGBA32, false);
+   boplShadowTex = new Texture2D(n, n, TextureFormat.RGBA32, false);
+   boplHighlightTex = new Texture2D(n, n, TextureFormat.RGBA32, false);
+   boplEyesTex = new Texture2D(n, n, TextureFormat.RGBA32, false);
+
+   var outlinePx = new Color[n * n];
+   var bodyPx = new Color[n * n];
+   var shadowPx = new Color[n * n];
+   var reflPx = new Color[n * n];
+   var eyePx = new Color[n * n];
+
+   for (int y = 0; y < n; y++) {
+    float ny = ((y + 0.5f) / n) * 2f - 1f; // -1 bottom, +1 top
+    for (int x = 0; x < n; x++) {
+     float nx = ((x + 0.5f) / n) * 2f - 1f;
+     int idx = y * n + x;
+     float d = BoplSdf(nx, ny);
+     float pxStep = 2.0f / n;
+
+     // Crisp dark outer silhouette
+     float aOut = Mathf.Clamp01((-d + 0.055f) / (pxStep * 1.4f));
+     outlinePx[idx] = new Color(0.08f, 0.11f, 0.16f, aOut);
+
+     // Inner body mask (tinted with player _MainColor)
+     float aBody = Mathf.Clamp01((-d - 0.055f) / (pxStep * 1.4f));
+     bodyPx[idx] = new Color(1f, 1f, 1f, aBody);
+
+     // Lower-right crescent shading (tinted with player _ShadowColor)
+     float dShift = BoplSdf(nx + 0.16f, ny - 0.18f);
+     float aShad = aBody * Mathf.Clamp01((dShift + 0.04f) / 0.16f);
+     shadowPx[idx] = new Color(1f, 1f, 1f, aShad * 0.82f);
+
+     // Upper-left glossy highlight oval (tinted with _ReflectionColour)
+     float hx = (nx + 0.34f) / 0.22f;
+     float hy = (ny - 0.36f) / 0.12f;
+     float hr = Mathf.Sqrt(hx * hx + hy * hy);
+     float aRefl = aBody * Mathf.Clamp01((1f - hr) / 0.35f) * 0.72f;
+     reflPx[idx] = new Color(1f, 1f, 1f, aRefl);
+
+     // Cute Bopl eyes (two vertical ovals + tiny white sparkle)
+     float lx = (nx + 0.24f) / 0.11f, ly = (ny - 0.02f) / 0.16f;
+     float rx = (nx - 0.24f) / 0.11f, ry = (ny - 0.02f) / 0.16f;
+     float dEye = Mathf.Min(Mathf.Sqrt(lx * lx + ly * ly), Mathf.Sqrt(rx * rx + ry * ry));
+     float aEye = Mathf.Clamp01((1f - dEye) / 0.22f);
+     float glx = (nx + 0.27f) / 0.045f, gly = (ny - 0.08f) / 0.045f;
+     float grx = (nx - 0.21f) / 0.045f, gry = (ny - 0.08f) / 0.045f;
+     float dGlint = Mathf.Min(Mathf.Sqrt(glx * glx + gly * gly), Mathf.Sqrt(grx * grx + gry * gry));
+     float aGlint = Mathf.Clamp01((1f - dGlint) / 0.35f);
+     Color ec = Color.Lerp(new Color(0.06f, 0.08f, 0.12f, 1f), Color.white, aGlint);
+     eyePx[idx] = new Color(ec.r, ec.g, ec.b, aEye);
+    }
+   }
+
+   ApplyMask(boplOutlineTex, outlinePx);
+   ApplyMask(boplBodyTex, bodyPx);
+   ApplyMask(boplShadowTex, shadowPx);
+   ApplyMask(boplHighlightTex, reflPx);
+   ApplyMask(boplEyesTex, eyePx);
+  }
+
+  static void ApplyMask(Texture2D tex, Color[] px) {
+   tex.wrapMode = TextureWrapMode.Clamp;
+   tex.filterMode = FilterMode.Bilinear;
+   tex.SetPixels(px);
+   tex.Apply();
+  }
+
   void Styles() {
    if (stylesReady) return;
    white = Texture2D.whiteTexture;
-   roundedTexture = MakeRounded();
+   roundedTexture = MakeRounded(40, 12);
+   pillTexture = MakeRounded(24, 6);
+   tinyPillTexture = MakeRounded(14, 4);
    backdrop = MakeBackdrop();
+   BuildBoplTextures();
+
    roundedStyle = new GUIStyle();
    roundedStyle.normal.background = roundedTexture;
    roundedStyle.border = new RectOffset(13, 13, 13, 13);
+
+   pillStyle = new GUIStyle();
+   pillStyle.normal.background = pillTexture;
+   pillStyle.border = new RectOffset(7, 7, 7, 7);
+
+   tinyPillStyle = new GUIStyle();
+   tinyPillStyle.normal.background = tinyPillTexture;
+   tinyPillStyle.border = new RectOffset(4, 4, 4, 4);
+
    title = Text(34, White, TextAnchor.MiddleLeft, true);
    subtitle = Text(17, Muted, TextAnchor.MiddleLeft);
    label = Text(19, White, TextAnchor.MiddleLeft, true);
@@ -223,29 +369,139 @@ namespace BoplDraft {
    stylesReady = true;
   }
 
+  // Smart 3-tier 9-slice rounded rectangle: eliminates horizontal/vertical overlap seams on small pills & pips!
   void Round(Rect r, Color color) {
-   if (Event.current.type != EventType.Repaint) return;
+   if (Event.current.type != EventType.Repaint || r.width <= 0.5f || r.height <= 0.5f) return;
    var old = GUI.color; GUI.color = color;
-   roundedStyle.Draw(r, GUIContent.none, false, false, false, false);
+   if (r.width < 10f || r.height < 10f) {
+    GUI.DrawTexture(r, white);
+   } else if (r.width < 16f || r.height < 16f) {
+    tinyPillStyle.Draw(r, GUIContent.none, false, false, false, false);
+   } else if (r.width < 30f || r.height < 30f) {
+    pillStyle.Draw(r, GUIContent.none, false, false, false, false);
+   } else {
+    roundedStyle.Draw(r, GUIContent.none, false, false, false, false);
+   }
    GUI.color = old;
+  }
+
+  // True rounded box with rounded border (never wraps rounded corners inside sharp squares!)
+  void RoundBox(Rect r, Color fill, Color border, float thickness = 1.8f) {
+   Round(r, border);
+   if (r.width > thickness * 2f + 1f && r.height > thickness * 2f + 1f) {
+    Round(new Rect(r.x + thickness, r.y + thickness, r.width - thickness * 2f, r.height - thickness * 2f), fill);
+   }
   }
 
   Color Alpha(Color c, float a) { c.a = a; return c; }
   void Fill(Rect r, Color color) { var old = GUI.color; GUI.color = color; GUI.DrawTexture(r, white); GUI.color = old; }
-  void Border(Rect r, Color color, float width = 2) {
-   Fill(new Rect(r.x, r.y, r.width, width), color);
-   Fill(new Rect(r.x, r.yMax - width, r.width, width), color);
-   Fill(new Rect(r.x, r.y, width, r.height), color);
-   Fill(new Rect(r.xMax - width, r.y, width, r.height), color);
-  }
   void TextAt(Rect r, string value, GUIStyle style) { GUI.Label(r, value, style); }
 
-  bool Action(Rect r, string value, bool highlighted = false, bool enabled = true) {
+  void ShadowTextAt(Rect r, string value, int size, Color color, TextAnchor anchor, bool bold = true) {
+   TextAt(new Rect(r.x + 1, r.y + 1, r.width, r.height), value, Text(size, Alpha(Color.black, 0.72f), anchor, bold));
+   TextAt(r, value, Text(size, color, anchor, bold));
+  }
+
+  void GetTeamColors(int team, out Color fill, out Color border) {
+   try {
+    if (Plugin.CachedTeamColors != null && team >= 0 && team < Plugin.CachedTeamColors.Length) {
+     var tc = Plugin.CachedTeamColors[team];
+     fill = tc.fill; fill.a = 1f;
+     border = tc.border; border.a = 1f;
+     return;
+    }
+   } catch { }
+   Color fb = FallbackTeamColors[(team + 4) % 4];
+   fill = Color.Lerp(fb, Ink, 0.25f);
+   border = fb;
+  }
+
+  void GetPlayerSlimeColors(int playerId, out Color mainCol, out Color shadowCol, out Color reflCol) {
+   Color fb = FallbackTeamColors[(playerId - 1 + 4) % 4];
+   mainCol = fb;
+   shadowCol = Color.Lerp(fb, Color.black, 0.30f);
+   reflCol = Color.Lerp(fb, Color.white, 0.55f);
+   try {
+    var ph = PlayerHandler.Get();
+    var p = ph != null ? ph.GetPlayer(playerId) : null;
+    if (p != null && p.Color != null) {
+     if (p.Color.HasProperty("_MainColor")) mainCol = p.Color.GetColor("_MainColor");
+     if (p.Color.HasProperty("_ShadowColor")) shadowCol = p.Color.GetColor("_ShadowColor");
+     if (p.Color.HasProperty("_ReflectionColour")) reflCol = p.Color.GetColor("_ReflectionColour");
+     mainCol.a = 1f; shadowCol.a = 1f; reflCol.a = 1f;
+    }
+   } catch { }
+  }
+
+  void DrawBopl(Rect r, int playerId) {
+   if (Event.current.type != EventType.Repaint || boplBodyTex == null) return;
+   Color mainCol, shadowCol, reflCol;
+   GetPlayerSlimeColors(playerId, out mainCol, out shadowCol, out reflCol);
+   var old = GUI.color;
+   GUI.color = Color.white;
+   GUI.DrawTexture(r, boplOutlineTex);
+   GUI.color = mainCol;
+   GUI.DrawTexture(r, boplBodyTex);
+   GUI.color = shadowCol;
+   GUI.DrawTexture(r, boplShadowTex);
+   GUI.color = reflCol;
+   GUI.DrawTexture(r, boplHighlightTex);
+   GUI.color = Color.white;
+   GUI.DrawTexture(r, boplEyesTex);
+   GUI.color = old;
+  }
+
+  // Scoreboard pill: team-colored rounded background + colored Bopl slime(s) + crisp score
+  void DrawTeamScorePill(Rect r, int team, int score, int goal) {
+   Color teamFill, teamBorder;
+   GetTeamColors(team, out teamFill, out teamBorder);
+   Color bg = Color.Lerp(teamFill, Ink, 0.22f);
+   RoundBox(r, bg, teamBorder, 2f);
+
+   var members = Plugin.Match != null
+    ? Plugin.Match.Builds.Values.Where(b => b.Team == team).OrderBy(b => b.Id).ToList()
+    : new List<Build>();
+   float iconSize = Mathf.Min(r.height - 8f, 30f);
+   float iconY = r.y + (r.height - iconSize) * 0.5f;
+   float x = r.x + 8f;
+   float step = members.Count > 2 ? (iconSize * 0.62f) : (members.Count > 1 ? (iconSize * 0.76f) : iconSize);
+   for (int i = 0; i < members.Count; i++) {
+    DrawBopl(new Rect(x + i * step, iconY, iconSize, iconSize), members[i].Id);
+   }
+   float iconsRight = members.Count == 0 ? (r.x + 8f) : (x + (members.Count - 1) * step + iconSize + 6f);
+   Rect scoreRect = new Rect(iconsRight, r.y, Math.Max(36f, r.xMax - iconsRight - 8f), r.height);
+   ShadowTextAt(scoreRect, score + "/" + goal, 16, White, TextAnchor.MiddleRight, true);
+  }
+
+  void DrawScoreboardStrip(float rightX, float y, float height) {
+   if (Plugin.Match == null) return;
+   var teams = Plugin.Match.Scores.OrderBy(x => x.Key).ToList();
+   if (teams.Count == 0) return;
+   float gap = 8f;
+   float[] widths = new float[teams.Count];
+   float totalW = 0f;
+   for (int i = 0; i < teams.Count; i++) {
+    int cnt = Plugin.Match.Builds.Values.Count(b => b.Team == teams[i].Key);
+    widths[i] = 92f + Math.Max(0, cnt - 1) * 20f;
+    totalW += widths[i] + (i > 0 ? gap : 0f);
+   }
+   float curX = rightX - totalW;
+   for (int i = 0; i < teams.Count; i++) {
+    DrawTeamScorePill(new Rect(curX, y, widths[i], height), teams[i].Key, teams[i].Value, Plugin.Match.Goal);
+    curX += widths[i] + gap;
+   }
+  }
+
+  bool Action(Rect r, string value, bool highlighted = false, bool enabled = true, Color? accentOverride = null) {
    bool active = enabled && GUI.enabled;
    bool hover = active && r.Contains(Event.current.mousePosition);
-   Color c = highlighted ? Mint : hover ? (Color)new Color32(61, 79, 91, 255) : CardBg;
-   Round(r, enabled ? c : Panel);
-   TextAt(r, value, highlighted ? selected : enabled ? button : Text(15, Muted, TextAnchor.MiddleCenter, true));
+   Color accent = accentOverride.HasValue ? accentOverride.Value : Mint;
+   Color fill = !enabled ? Alpha(Panel, 0.78f) : (highlighted ? accent : (hover ? Color.Lerp(CardBg, accent, 0.24f) : CardBg));
+   Color border = !enabled ? Alpha(Muted, 0.22f) : (highlighted ? accent : (hover ? accent : Alpha(accent, 0.35f)));
+   RoundBox(r, fill, border, 1.5f);
+   GUIStyle st = highlighted ? selected : (enabled ? button : Text(15, Muted, TextAnchor.MiddleCenter, true));
+   if (r.height < 28f) st = Text(12, highlighted ? Ink : (enabled ? White : Muted), TextAnchor.MiddleCenter, true);
+   TextAt(r, value, st);
    bool prev = GUI.enabled; GUI.enabled = active;
    bool hit = GUI.Button(r, GUIContent.none, GUIStyle.none);
    GUI.enabled = prev;
@@ -324,9 +580,10 @@ namespace BoplDraft {
       MarkRendered();
       return;
      }
-     // Zero buttons or HUD clutter while a round is actively playing; press TAB anytime for builds + scores!
+     // Zero buttons or HUD clutter while a round is actively playing; TAB = Builds/Scores, F9 = Sandbox Editor!
      if (Plugin.Active && Plugin.Match != null) {
-      if (inspector) Inspect();
+      if (sandboxEditor && Plugin.SandboxMode && !Plugin.Online) SandboxEditor();
+      else if (inspector) Inspect();
       MarkRendered();
       return;
      }
@@ -349,63 +606,69 @@ namespace BoplDraft {
    if (total <= 1) text = hostOn ? "ONLINE DRAFT: WAITING FOR FRIENDS" : "ONLINE DRAFT: OFF";
    else if (!hostOn) text = "ONLINE DRAFT: OFF (HOST)";
    else if (ready) text = "ONLINE DRAFT READY  (" + modded + "/" + total + ")  ·  FIRST TO " + DraftNet.HostDraftGoal;
-   else text = "ONLINE: " + modded + "/" + total + " MODDED  (VANILLA FALLBACK)";
+   else text = "ONLINE: " + modded + "/" + total + " MODDED  (VERSION/MOD CHECK)";
    Rect r = new Rect(695, 12, 386, 38);
-   Round(r, Alpha(Ink, 0.9f));
-   Border(r, accent, 1.5f);
+   RoundBox(r, Alpha(Ink, 0.92f), accent, 1.6f);
    TextAt(r, text, Text(14, accent, TextAnchor.MiddleCenter, true));
-  }
-
-  string Scores() {
-   if (Plugin.Match == null) return "";
-   return String.Join("   ", Plugin.Match.Scores.OrderBy(x => x.Key).Select(x => "T" + (x.Key + 1) + " " + x.Value + "/" + Plugin.Match.Goal).ToArray());
   }
 
   void SettingsPanel() {
    bool onlineLobby = DraftNet.IsOnlineSession && GameSession.inMenus;
    bool isHost = !DraftNet.IsOnlineSession || DraftNet.IsHost;
-   Rect p = new Rect(804, 62, 456, onlineLobby ? 530 : 460);
-   Fill(p, Ink); Border(p, Mint);
-   TextAt(new Rect(826, 74, 412, 42), "DRAFT SETTINGS", title);
-   TextAt(new Rect(826, 118, 412, 26), DraftNet.IsOnlineSession ? (isHost ? "ONLINE LOBBY HOST / synced to peers" : "ONLINE LOBBY CLIENT / controlled by host") : "LOCAL & PRIVATE ONLINE MODE", subtitle);
+   Rect p = new Rect(796, 62, 464, onlineLobby ? 530 : 542);
+   RoundBox(p, Alpha(Ink, 0.96f), Mint, 2f);
+   TextAt(new Rect(818, 74, 420, 40), "DRAFT SETTINGS", title);
+   TextAt(new Rect(818, 115, 420, 24), DraftNet.IsOnlineSession ? (isHost ? "ONLINE LOBBY HOST / synced to peers" : "ONLINE LOBBY CLIENT / controlled by host") : "LOCAL & PRIVATE ONLINE MODE", subtitle);
    bool editable = !Plugin.Active && isHost;
    bool enabled = DraftNet.IsOnlineSession && !isHost ? DraftNet.HostDraftEnabled : Plugin.Enabled.Value;
    int goal = DraftNet.IsOnlineSession && !isHost ? DraftNet.HostDraftGoal : Mathf.Clamp(Plugin.Goal.Value, 1, 30);
-   if (Action(new Rect(826, 154, 412, 38), enabled ? "Draft mode: ON" : "Draft mode: OFF", enabled, editable)) {
-    Plugin.Enabled.Value = !Plugin.Enabled.Value; DraftNet.NotifyConfigChanged();
+
+   if (Action(new Rect(818, 150, 420, 38), enabled ? "Draft mode: ON" : "Draft mode: OFF", enabled, editable)) {
+    Plugin.Enabled.Value = !Plugin.Enabled.Value;
+    if (Plugin.Enabled.Value) Plugin.SandboxMode = false;
+    DraftNet.NotifyConfigChanged();
    }
-   TextAt(new Rect(826, 202, 280, 34), "First to " + goal + " wins", label);
-   if (Action(new Rect(1110, 200, 56, 36), "-", false, editable && goal > 1)) { Plugin.Goal.Value = Math.Max(1, Plugin.Goal.Value - 1); DraftNet.NotifyConfigChanged(); }
-   if (Action(new Rect(1176, 200, 56, 36), "+", false, editable && goal < 30)) { Plugin.Goal.Value = Math.Min(30, Plugin.Goal.Value + 1); DraftNet.NotifyConfigChanged(); }
+
+   if (!onlineLobby) {
+    if (Action(new Rect(818, 196, 420, 38), Plugin.SandboxMode ? "Sandbox Mode (1-4P): ON  [F9 in arena]" : "Sandbox Mode (1-4P): OFF", Plugin.SandboxMode, editable, Gold)) {
+     Plugin.SandboxMode = !Plugin.SandboxMode;
+     if (Plugin.SandboxMode) Plugin.PendingSaveLoad = false;
+    }
+   }
+
+   float yOff = onlineLobby ? 198f : 244f;
+   TextAt(new Rect(818, yOff + 2, 280, 34), "First to " + goal + " wins", label);
+   if (Action(new Rect(1110, yOff, 56, 36), "-", false, editable && goal > 1)) { Plugin.Goal.Value = Math.Max(1, Plugin.Goal.Value - 1); DraftNet.NotifyConfigChanged(); }
+   if (Action(new Rect(1182, yOff, 56, 36), "+", false, editable && goal < 30)) { Plugin.Goal.Value = Math.Min(30, Plugin.Goal.Value + 1); DraftNet.NotifyConfigChanged(); }
 
    int enabledPerks = Catalog.Perks.Count(x => x.Enabled);
-   if (Action(new Rect(826, 248, 412, 36), "RELOAD PERKS CONFIG  (" + enabledPerks + "/" + Catalog.Perks.Count + " ON)", false, isHost)) {
+   if (Action(new Rect(818, yOff + 48, 420, 36), "RELOAD PERKS CONFIG  (" + enabledPerks + "/" + Catalog.Perks.Count + " ON)", false, isHost)) {
     DraftConfig.LoadOrGenerateConfigFile();
     if (DraftNet.IsOnlineSession && DraftNet.IsHost && Plugin.Active) DraftNet.BroadcastConfigSync();
     configNotice = "Reloaded BoplDraft_Perks.ini (" + Catalog.Perks.Count(x => x.Enabled) + " enabled)";
    }
-   TextAt(new Rect(826, 288, 412, 36), String.IsNullOrEmpty(configNotice) ? "Edit BepInEx/config/BoplDraft_Perks.ini to tweak % / rarities / toggles." : configNotice, Text(13, Mint, TextAnchor.MiddleLeft));
+   TextAt(new Rect(818, yOff + 88, 420, 32), String.IsNullOrEmpty(configNotice) ? "Edit BepInEx/config/BoplDraft_Perks.ini to tweak values." : configNotice, Text(13, Mint, TextAnchor.MiddleLeft));
 
-   // Quick-Load Save selector (usable before/during match as Host)
-   string saveLabel = cachedSaveFiles.Count == 0 ? "No saved rounds found" : Path.GetFileName(cachedSaveFiles[saveFileCursor % cachedSaveFiles.Count]);
-   TextAt(new Rect(826, 330, 412, 22), "SAVED ROUND: " + saveLabel, Text(13, Gold, TextAnchor.MiddleLeft, true));
-   if (Action(new Rect(826, 355, 198, 34), "NEXT SAVE FILE", false, cachedSaveFiles.Count > 1)) {
-    saveFileCursor = (saveFileCursor + 1) % cachedSaveFiles.Count;
-   }
-   bool canLoadNow = cachedSaveFiles.Count > 0 && isHost && Plugin.Active && Plugin.Match != null;
-   if (Action(new Rect(1034, 355, 204, 34), "QUICK LOAD NOW", false, canLoadNow)) {
-    var data = MatchSaveManager.LoadFromFile(cachedSaveFiles[saveFileCursor % cachedSaveFiles.Count]);
-    if (data != null) { DraftNet.HostApplyLoadedSave(data); configNotice = "Loaded " + saveLabel; settings = false; }
+   // Latest Saved Match loader (queues loading on match start so it NEVER gets overwritten!)
+   float sy = yOff + 128f;
+   RoundBox(new Rect(818, sy, 420, 96), Alpha(Panel, 0.9f), cachedHasSave ? Alpha(Gold, 0.65f) : Alpha(Muted, 0.25f), 1.5f);
+   TextAt(new Rect(832, sy + 8, 392, 20), "LATEST SAVED MATCH", Text(12, Gold, TextAnchor.MiddleLeft, true));
+   TextAt(new Rect(832, sy + 28, 392, 20), cachedSaveSummary, Text(13, cachedHasSave ? White : Muted, TextAnchor.MiddleLeft));
+   bool canToggleLoad = cachedHasSave && isHost && !Plugin.SandboxMode;
+   string loadBtnText = Plugin.PendingSaveLoad ? "WILL LOAD SAVE ON MATCH START: ON" : "LOAD LATEST SAVE ON MATCH START";
+   if (Action(new Rect(832, sy + 52, 392, 34), loadBtnText, Plugin.PendingSaveLoad, canToggleLoad, Gold)) {
+    Plugin.PendingSaveLoad = !Plugin.PendingSaveLoad;
    }
 
+   float fy = sy + 106f;
    if (onlineLobby) {
     int modded = DraftNet.ModdedCountInLobby(), total = DraftNet.TotalLobbyCount();
     var missing = DraftNet.MissingModNames();
-    string peerLine = missing.Count == 0 ? (total <= 1 ? "Invite friends to your private lobby." : "All " + modded + "/" + total + " lobby players have Bopl Draft!") : ("Missing mod: " + String.Join(", ", missing.ToArray()));
-    TextAt(new Rect(826, 404, 412, 48), peerLine, Text(14, missing.Count == 0 && total > 1 ? Mint : Gold, TextAnchor.MiddleLeft, true));
-    TextAt(new Rect(826, 458, 412, 60), Plugin.Active ? "Settings lock for the active match." : Plugin.Status, small);
+    string peerLine = missing.Count == 0 ? (total <= 1 ? "Invite friends to your private lobby." : "All " + modded + "/" + total + " lobby players have Bopl Draft!") : ("Missing / outdated mod: " + String.Join(", ", missing.ToArray()));
+    TextAt(new Rect(818, fy, 420, 42), peerLine, Text(14, missing.Count == 0 && total > 1 ? Mint : Gold, TextAnchor.MiddleLeft, true));
+    TextAt(new Rect(818, fy + 44, 420, 44), Plugin.Status, small);
    } else {
-    TextAt(new Rect(826, 404, 412, 48), Plugin.Active ? "Quick Load works on the Ready / Draft screen." : Plugin.Status, small);
+    TextAt(new Rect(818, fy, 420, 48), Plugin.SandboxMode ? "Start with 1-4 players! Press F9 or TAB in-arena to pick any weapons & perks." : Plugin.Status, small);
    }
   }
 
@@ -413,40 +676,56 @@ namespace BoplDraft {
    GUI.DrawTexture(new Rect(0, 0, 1280, 720), backdrop);
    Fill(new Rect(0, 0, 1280, 5), Mint);
    TextAt(new Rect(34, 18, 460, 40), Plugin.Online ? "BOPL DRAFT  ·  ONLINE" : "BOPL DRAFT", title);
-   TextAt(new Rect(37, 58, 760, 24), Plugin.RoundMessage, subtitle);
+   TextAt(new Rect(37, 58, 600, 24), Plugin.RoundMessage, subtitle);
+
+   // Top-right Scoreboard with colored Bopls on team color backgrounds
    if (Plugin.Match != null) {
-    Round(new Rect(850, 22, 396, 54), Alpha(Ink, 0.82f));
-    TextAt(new Rect(862, 28, 372, 42), Scores(), Text(21, White, TextAnchor.MiddleCenter, true));
+    DrawScoreboardStrip(1244f, 22f, 46f);
    }
+
    if (Plugin.State == DraftPhase.Syncing || Plugin.State == DraftPhase.SettlingWait) { WaitingModal(); return; }
-   if (Plugin.State == DraftPhase.Ready || Plugin.State == DraftPhase.Complete) { Summary(); return; }
+   if (Plugin.State == DraftPhase.Complete) { Recap(); return; }
+   if (Plugin.State == DraftPhase.Ready) { Summary(); return; }
 
    var b = Plugin.Turn;
    if (b == null) return;
    bool isReveal = Plugin.State == DraftPhase.Reveal;
    bool canAct = DraftNet.CanLocalAct && !isReveal;
-   Color pc = PlayerColors[(b.Id - 1 + 4) % 4];
+   Color teamFill, teamBorder;
+   GetTeamColors(b.Team, out teamFill, out teamBorder);
    string playerName = DraftNet.PlayerLabel(b.Id);
 
-   Round(new Rect(36, 98, 240, 48), pc);
-   TextAt(new Rect(42, 101, 228, 42), playerName, Text(16, Ink, TextAnchor.MiddleCenter, true));
+   // Player turn pill with actual colored Bopl slime!
+   Rect turnPill = new Rect(36, 96, 256, 48);
+   RoundBox(turnPill, Color.Lerp(teamFill, Ink, 0.28f), teamBorder, 2f);
+   DrawBopl(new Rect(turnPill.x + 8, turnPill.y + 8, 32, 32), b.Id);
+   ShadowTextAt(new Rect(turnPill.x + 46, turnPill.y, turnPill.width - 54, turnPill.height), playerName, 16, White, TextAnchor.MiddleLeft, true);
 
    string headline;
    if (isReveal) headline = playerName + " CHOSE A CARD!";
    else if (canAct) headline = Plugin.State == DraftPhase.Initial ? "Choose your starting weapon" : (Plugin.Replacement != null ? "Replace a weapon" : "Choose your next card");
    else headline = "Spectating " + playerName + "...";
-   TextAt(new Rect(292, 96, 650, 31), headline, Text(25, isReveal ? Mint : (canAct ? White : Gold), TextAnchor.MiddleLeft, true));
+   TextAt(new Rect(306, 95, 580, 30), headline, Text(24, isReveal ? Mint : (canAct ? White : Gold), TextAnchor.MiddleLeft, true));
 
    string sub;
    if (isReveal) sub = "Locking in choice...";
    else if (canAct) sub = Plugin.State == DraftPhase.Initial ? "Pick 1 starting weapon. Build your perks every round you lose." : "Common: infinite tiers  |  Rare: 3 tiers  |  Unique: 1 tier";
    else sub = "Live spectator view  |  Press TAB to inspect builds";
-   TextAt(new Rect(294, 129, 680, 20), sub, small);
+   TextAt(new Rect(308, 127, 600, 20), sub, small);
 
-   int perLoss = Math.Max(1, DraftConfig.Settings.LossesPerReroll);
-   int lossRem = b.Losses % perLoss;
-   TextAt(new Rect(960, 98, 282, 26), "REROLLS  " + b.Credits + " / " + DraftConfig.Settings.MaxRerolls, Text(19, Gold, TextAnchor.MiddleRight, true));
-   TextAt(new Rect(960, 124, 282, 20), (b.Credits >= DraftConfig.Settings.MaxRerolls ? "MAX REROLLS" : (lossRem + "/" + perLoss + " losses to +1")), Text(13, Muted, TextAnchor.MiddleRight));
+   // On Initial Draft (Round 0), allow Host to directly Load Latest Save right here!
+   bool canLoadHere = Plugin.State == DraftPhase.Initial && cachedHasSave && cachedSaveRound >= 1 && (!Plugin.Online || DraftNet.IsHost);
+   if (canLoadHere) {
+    if (Action(new Rect(938, 98, 306, 44), "LOAD SAVED MATCH (ROUND " + cachedSaveRound + ")", false, !inspector, Gold)) {
+     var data = MatchSaveManager.LoadLatestSave();
+     if (data != null) QueueUI(() => DraftNet.HostApplyLoadedSave(data));
+    }
+   } else {
+    int perLoss = Math.Max(1, DraftConfig.Settings.LossesPerReroll);
+    int lossRem = b.Losses % perLoss;
+    TextAt(new Rect(960, 96, 282, 26), "REROLLS  " + b.Credits + " / " + DraftConfig.Settings.MaxRerolls, Text(19, Gold, TextAnchor.MiddleRight, true));
+    TextAt(new Rect(960, 122, 282, 20), (b.Credits >= DraftConfig.Settings.MaxRerolls ? "MAX REROLLS" : (lossRem + "/" + perLoss + " losses to +1")), Text(13, Muted, TextAnchor.MiddleRight));
+   }
 
    if (canAct && Plugin.Replacement != null) { Loadout(b); return; }
 
@@ -481,13 +760,13 @@ namespace BoplDraft {
     DrawCard(r, Plugin.Cards[i], b, i, canAct && !inspector, isReveal, activeCard == i);
    }
 
-   Round(new Rect(36, 594, 1208, 82), Alpha(Ink, 0.88f));
+   RoundBox(new Rect(36, 594, 1208, 82), Alpha(Ink, 0.90f), Alpha(Mint, 0.25f), 1.5f);
    int maxSlots = b.MaxWeaponSlots;
    TextAt(new Rect(52, 600, 340, 18), "ACTIVE WEAPONS  " + b.Weapons.Count + " / " + maxSlots, Text(13, Muted, TextAnchor.MiddleLeft, true));
    for (int j = 0; j < 3; j++) {
     Rect slot = new Rect(52 + j * 128, 622, 116, 43);
     bool locked = j >= maxSlots;
-    Round(slot, locked ? Alpha(Coral, 0.16f) : Panel);
+    RoundBox(slot, locked ? Alpha(Coral, 0.14f) : Panel, locked ? Alpha(Coral, 0.45f) : Alpha(Muted, 0.25f), 1.2f);
     if (j < b.Weapons.Count) {
      Icon(new Rect(slot.x + 5, slot.y + 5, 32, 32), b.Weapons[j]);
      TextAt(new Rect(slot.x + 40, slot.y + 1, 73, 41), b.Weapons[j], Text(13, White, TextAnchor.MiddleLeft, true));
@@ -496,22 +775,30 @@ namespace BoplDraft {
     }
    }
 
-   TextAt(new Rect(454, 603, 440, 26), b.Levels.Count + " perks  |  " + Plugin.Queue.Count + " waiting in queue", label);
-   TextAt(new Rect(454, 634, 440, 30), isReveal ? "Advancing to next player..." : (canAct ? "Pick a weapon or permanent perk" : ("Watching " + playerName + " decide")), Text(15, isReveal ? Mint : Muted, TextAnchor.MiddleLeft));
+   TextAt(new Rect(450, 603, 360, 26), b.Levels.Count + " perks  |  " + Plugin.Queue.Count + " waiting in queue", label);
+   TextAt(new Rect(450, 634, 360, 30), isReveal ? "Advancing to next player..." : (canAct ? "Pick a weapon, perk, or skip" : ("Watching " + playerName + " decide")), Text(15, isReveal ? Mint : Muted, TextAnchor.MiddleLeft));
 
    if (canAct) {
-    if (Action(new Rect(925, 608, 300, 53), "REROLL  (" + b.Credits + ")  /  R", usingKeyboardNav && focus == count, !inspector && b.Credits > 0)) QueueUI(() => Plugin.Reroll());
-    TextAt(new Rect(37, 685, 1205, 25), "Mouse or arrows + Enter  |  1-3 quick select  |  Y or R to reroll  |  TAB to inspect builds", Text(14, Muted, TextAnchor.MiddleCenter));
+    bool canSkip = Plugin.State == DraftPhase.Draft;
+    int rerollFocusIdx = count;
+    int skipFocusIdx = count + (b.Credits > 0 ? 1 : 0);
+    if (canSkip) {
+     if (Action(new Rect(830, 608, 210, 53), "REROLL (" + b.Credits + ")  /  R", usingKeyboardNav && b.Credits > 0 && focus == rerollFocusIdx, !inspector && b.Credits > 0, Gold)) QueueUI(() => Plugin.Reroll());
+     if (Action(new Rect(1050, 608, 178, 53), "SKIP PICK  /  S", usingKeyboardNav && focus == skipFocusIdx, !inspector, Coral)) QueueUI(() => Plugin.Skip());
+     TextAt(new Rect(37, 685, 1205, 25), "Mouse or arrows + Enter  |  1-3 quick select  |  R to reroll  |  S to skip  |  TAB to inspect builds", Text(14, Muted, TextAnchor.MiddleCenter));
+    } else {
+     if (Action(new Rect(925, 608, 303, 53), "REROLL (" + b.Credits + ")  /  R", usingKeyboardNav && focus == rerollFocusIdx, !inspector && b.Credits > 0, Gold)) QueueUI(() => Plugin.Reroll());
+     TextAt(new Rect(37, 685, 1205, 25), "Mouse or arrows + Enter  |  1-3 quick select  |  R to reroll  |  TAB to inspect builds", Text(14, Muted, TextAnchor.MiddleCenter));
+    }
    } else {
-    if (Action(new Rect(925, 608, 300, 53), inspector ? "CLOSE BUILDS  /  TAB" : "INSPECT BUILDS  /  TAB", false, true)) inspector = !inspector;
+    if (Action(new Rect(925, 608, 303, 53), inspector ? "CLOSE BUILDS  /  TAB" : "INSPECT BUILDS  /  TAB", false, true)) inspector = !inspector;
     TextAt(new Rect(37, 685, 1205, 25), isReveal ? "Choice locked!" : ("Waiting for " + playerName + "  |  Press TAB to inspect builds"), Text(14, isReveal ? Mint : Gold, TextAnchor.MiddleCenter));
    }
   }
 
   void WaitingModal() {
    Rect box = new Rect(290, 250, 700, 180);
-   Round(box, Alpha(Ink, 0.92f));
-   Border(box, Mint, 2f);
+   RoundBox(box, Alpha(Ink, 0.94f), Mint, 2f);
    string head = Plugin.State == DraftPhase.Syncing ? "SYNCING MATCH WITH HOST..." : "SYNCING ROUND RESULTS...";
    TextAt(new Rect(310, 278, 660, 48), head, Text(28, White, TextAnchor.MiddleCenter, true));
    TextAt(new Rect(310, 336, 660, 54), String.IsNullOrEmpty(Plugin.RoundMessage) ? "Waiting for all online players to finish synchronizing." : Plugin.RoundMessage, Text(17, Muted, TextAnchor.MiddleCenter));
@@ -536,30 +823,30 @@ namespace BoplDraft {
    } else if (isRemoteHover) {
     pulse = 0.5f + 0.5f * Mathf.Sin(Time.realtimeSinceStartup * 8f);
     r = new Rect(baseRect.x, baseRect.y - 5f, baseRect.width, baseRect.height);
+   } else if (active && canAct) {
+    r = new Rect(baseRect.x, baseRect.y - 4f, baseRect.width, baseRect.height);
    }
 
    float dimAlpha = isOtherDimmed ? 0.35f : 1f;
    Color oldGui = GUI.color;
    if (isOtherDimmed) GUI.color = new Color(1f, 1f, 1f, dimAlpha);
 
-   Round(new Rect(r.x + 3, r.y + 6, r.width, r.height), Alpha(Color.black, 0.38f * dimAlpha));
-   Color borderCol = isPicked ? Color.Lerp(rarity, White, 0.35f + 0.35f * pulse) : (isRemoteHover ? Color.Lerp(rarity, Gold, 0.45f * pulse) : (active ? rarity : Alpha(rarity, 0.65f)));
-   Round(r, borderCol);
-   Rect inner = new Rect(r.x + (isPicked ? 4 : 2), r.y + (isPicked ? 4 : 2), r.width - (isPicked ? 8 : 4), r.height - (isPicked ? 8 : 4));
-   Round(inner, CardBg);
-   if (active) Round(new Rect(r.x + 6, r.y + 6, r.width - 12, r.height - 12), Color.Lerp(CardBg, borderCol, isPicked ? 0.24f : 0.13f));
+   Round(new Rect(r.x + 3, r.y + 7, r.width, r.height), Alpha(Color.black, 0.38f * dimAlpha));
+   Color borderCol = isPicked ? Color.Lerp(rarity, White, 0.35f + 0.35f * pulse) : (isRemoteHover ? Color.Lerp(rarity, Gold, 0.45f * pulse) : (active ? rarity : Alpha(rarity, 0.55f)));
+   RoundBox(r, CardBg, borderCol, isPicked ? 4f : 2.2f);
+   if (active) Round(new Rect(r.x + 5, r.y + 5, r.width - 10, r.height - 10), Color.Lerp(CardBg, borderCol, isPicked ? 0.22f : 0.12f));
 
    Rect tag = new Rect(r.x + 14, r.y + 14, r.width - 28, 28);
-   Round(tag, Alpha(rarity, 0.22f));
+   Round(tag, Alpha(rarity, 0.20f));
    string tagText = c.Kind == Kind.Weapon ? "WEAPON" : (p == null ? "PERK" : p.Rarity.ToString().ToUpperInvariant() + (upgrade ? "  /  UPGRADE" : ""));
    if (isPicked) tagText = "CHOSEN  ·  " + tagText;
    else if (isRemoteHover) tagText = "HOVERING  ·  " + tagText;
    TextAt(tag, tagText, Text(13, isPicked ? White : rarity, TextAnchor.MiddleCenter, true));
 
    Rect art = new Rect(r.x + 14, r.y + 50, r.width - 28, 100);
-   Round(art, Alpha(Ink, 0.7f));
+   Round(art, Alpha(Ink, 0.72f));
    Rect halo = new Rect(art.center.x - 45, art.y + 5, 90, 90);
-   Round(halo, Alpha(rarity, 0.18f));
+   Round(halo, Alpha(rarity, 0.16f));
    if (c.Kind == Kind.Weapon) Icon(new Rect(art.center.x - 46, art.y + 6, 92, 88), c.Id);
    else if (p != null && p.Weapon != null) Icon(new Rect(art.center.x - 46, art.y + 6, 92, 88), p.Weapon);
    else TextAt(halo, "GEN", Text(24, rarity, TextAnchor.MiddleCenter, true));
@@ -605,8 +892,7 @@ namespace BoplDraft {
    for (int i = 0; i < b.Weapons.Count; i++) {
     int slot = i;
     Rect r = new Rect(x + i * (width + gap), 230, width, 280);
-    Round(r, focus == i ? Mint : Muted);
-    Round(new Rect(r.x + 2, r.y + 2, r.width - 4, r.height - 4), CardBg);
+    RoundBox(r, CardBg, focus == i ? Mint : Alpha(Muted, 0.45f), 2f);
     TextAt(new Rect(r.x + 16, r.y + 12, r.width - 32, 26), "EQUIPPED SLOT " + (i + 1), Text(14, Muted, TextAnchor.MiddleCenter, true));
     Icon(new Rect(r.center.x - 55, r.y + 48, 110, 110), b.Weapons[i]);
     TextAt(new Rect(r.x + 12, r.y + 170, r.width - 24, 48), b.Weapons[i], center);
@@ -617,37 +903,41 @@ namespace BoplDraft {
   }
 
   void Summary() {
-   bool end = Plugin.State == DraftPhase.Complete;
-   TextAt(new Rect(36, 102, 760, 46), end ? "MATCH COMPLETE" : "READY FOR THE NEXT ROUND", title);
-   bool canLoad = (!Plugin.Online || DraftNet.IsHost) && !end && cachedSaveFiles.Count > 0;
-   if (Action(new Rect(620, 106, 198, 38), inspector ? "CLOSE BUILDS / TAB" : "BUILDS / TAB", false, true)) {
+   TextAt(new Rect(36, 102, 700, 46), "READY FOR ROUND " + (Plugin.Match.Rounds + 1), title);
+   bool canLoad = (!Plugin.Online || DraftNet.IsHost) && cachedHasSave && cachedSaveRound >= 1;
+   if (Action(new Rect(canLoad ? 756 : 1036, 106, 208, 38), inspector ? "CLOSE BUILDS / TAB" : "BUILDS / TAB", false, true)) {
     inspector = !inspector;
    }
    if (canLoad) {
-    string fn = Path.GetFileName(cachedSaveFiles[saveFileCursor % cachedSaveFiles.Count]);
-    if (Action(new Rect(826, 106, 210, 38), "SAVE: " + fn, false, cachedSaveFiles.Count > 1)) {
-     saveFileCursor = (saveFileCursor + 1) % cachedSaveFiles.Count;
-    }
-    if (Action(new Rect(1044, 106, 200, 38), "QUICK LOAD", false, true)) {
-     var data = MatchSaveManager.LoadFromFile(cachedSaveFiles[saveFileCursor % cachedSaveFiles.Count]);
-     if (data != null) DraftNet.HostApplyLoadedSave(data);
+    if (Action(new Rect(976, 106, 268, 38), "LOAD LATEST SAVE (R" + cachedSaveRound + ")", false, true, Gold)) {
+     var data = MatchSaveManager.LoadLatestSave();
+     if (data != null) QueueUI(() => DraftNet.HostApplyLoadedSave(data));
     }
    }
 
    var builds = Plugin.Match.Builds.Values.OrderBy(x => x.Team).ThenBy(x => x.Id).ToList();
    for (int i = 0; i < builds.Count; i++) {
     var b = builds[i];
+    Color teamFill, teamBorder;
+    GetTeamColors(b.Team, out teamFill, out teamBorder);
     Rect r = new Rect(36 + i * (1208f / builds.Count), 166, 1208f / builds.Count - 12, 354);
-    Fill(r, Panel);
-    Fill(new Rect(r.x, r.y, r.width, 5), PlayerColors[(b.Team + 4) % 4]);
-    TextAt(new Rect(r.x + 14, r.y + 14, r.width - 28, 30), DraftNet.PlayerLabel(b.Id) + "  ·  " + Plugin.Match.Score(b.Team) + "W", Text(17, White, TextAnchor.MiddleLeft, true));
+    RoundBox(r, Panel, Alpha(teamBorder, 0.72f), 2f);
+
+    // Header band with colored Bopl + player name + wins
+    Rect head = new Rect(r.x + 10, r.y + 10, r.width - 20, 44);
+    Round(head, Alpha(teamFill, 0.30f));
+    DrawBopl(new Rect(head.x + 6, head.y + 6, 32, 32), b.Id);
+    ShadowTextAt(new Rect(head.x + 44, head.y, head.width - 102, head.height), DraftNet.PlayerLabel(b.Id), 16, White, TextAnchor.MiddleLeft, true);
+    ShadowTextAt(new Rect(head.xMax - 58, head.y, 50, head.height), Plugin.Match.Score(b.Team) + "W", 16, teamBorder, TextAnchor.MiddleRight, true);
+
     if (b.Weapons.Count == 0) {
-     TextAt(new Rect(r.x + 16, r.y + 80, r.width - 32, 40), "NO WEAPONS (0/" + b.MaxWeaponSlots + ")", Text(15, Coral, TextAnchor.MiddleCenter, true));
+     TextAt(new Rect(r.x + 16, r.y + 92, r.width - 32, 40), "NO WEAPONS (0/" + b.MaxWeaponSlots + ")", Text(15, Coral, TextAnchor.MiddleCenter, true));
     } else {
      for (int j = 0; j < b.Weapons.Count && j < 3; j++) {
-      Rect a = new Rect(r.x + 16, r.y + 56 + 44 * j, r.width - 32, 38);
-      Icon(new Rect(a.x, a.y, 36, 36), b.Weapons[j]);
-      TextAt(new Rect(a.x + 44, a.y, a.width - 44, 36), b.Weapons[j], body);
+      Rect a = new Rect(r.x + 14, r.y + 66 + 46 * j, r.width - 28, 38);
+      Round(a, Alpha(Ink, 0.55f));
+      Icon(new Rect(a.x + 4, a.y + 2, 34, 34), b.Weapons[j]);
+      TextAt(new Rect(a.x + 44, a.y, a.width - 48, 38), b.Weapons[j], Text(16, White, TextAnchor.MiddleLeft, true));
      }
     }
     TextAt(new Rect(r.x + 16, r.y + 266, r.width - 32, 24), b.Levels.Count + " perks  |  " + b.Credits + " rerolls", small);
@@ -662,72 +952,305 @@ namespace BoplDraft {
     bool localReady = DraftNet.IsPlayerReady(DraftNet.LocalPlayerId);
     int rCount = DraftNet.ReadyCount(), total = DraftNet.ActivePlayerCount();
     if (DraftNet.IsHost) {
-     string readyLabel = end ? "RETURN TO CHARACTER SELECT" : (localReady ? "WAITING FOR PLAYERS (" + rCount + "/" + total + ")" : "READY FOR ROUND " + (Plugin.Match.Rounds + 1) + " (" + rCount + "/" + total + ")");
-     if (Action(new Rect(36, 555, end ? 1208 : 840, 60), readyLabel, !localReady, !localReady || end)) QueueUI(() => Plugin.Continue(end));
-     if (!end && Action(new Rect(892, 555, 352, 60), "START NOW (HOST)", false, true)) QueueUI(() => Plugin.Continue(true));
+     string readyLabel = localReady ? "WAITING FOR PLAYERS (" + rCount + "/" + total + ")" : "READY FOR ROUND " + (Plugin.Match.Rounds + 1) + " (" + rCount + "/" + total + ")";
+     if (Action(new Rect(36, 555, 840, 60), readyLabel, !localReady, !localReady)) QueueUI(() => Plugin.Continue(false));
+     if (Action(new Rect(892, 555, 352, 60), "START NOW (HOST)", false, true, Gold)) QueueUI(() => Plugin.Continue(true));
     } else {
-     string clientLabel = end ? (localReady ? "WAITING FOR HOST TO RETURN (" + rCount + "/" + total + ")" : "READY TO RETURN (" + rCount + "/" + total + ")") : (localReady ? "WAITING FOR PLAYERS (" + rCount + "/" + total + ")" : "READY FOR ROUND " + (Plugin.Match.Rounds + 1) + " (" + rCount + "/" + total + ")");
+     string clientLabel = localReady ? "WAITING FOR PLAYERS (" + rCount + "/" + total + ")" : "READY FOR ROUND " + (Plugin.Match.Rounds + 1) + " (" + rCount + "/" + total + ")";
      if (Action(new Rect(36, 555, 1208, 60), clientLabel, !localReady, !localReady)) QueueUI(() => Plugin.Continue(false));
     }
-    TextAt(new Rect(40, 632, 1190, 52), end ? "All progression resets in the next match." : "Auto-saved each round to BepInEx/config/BoplDraft_Saves/. Permanent perks sync across all clients.", subtitle);
+    TextAt(new Rect(40, 632, 1190, 52), "Most recent round auto-saves to BepInEx/config/BoplDraft_Save_Latest.txt. Press TAB to inspect builds.", subtitle);
    } else {
-    if (Action(new Rect(36, 555, 1208, 60), end ? "RETURN TO CHARACTER SELECT" : "CONTINUE TO ROUND " + (Plugin.Match.Rounds + 1), true)) QueueUI(() => Activate(0));
-    TextAt(new Rect(40, 632, 1190, 52), end ? "All progression resets in the next match." : "Auto-saved each round to BepInEx/config/BoplDraft_Saves/. Press TAB anytime to inspect builds.", subtitle);
+    if (Action(new Rect(36, 555, 1208, 60), "CONTINUE TO ROUND " + (Plugin.Match.Rounds + 1), true)) QueueUI(() => Activate(0));
+    TextAt(new Rect(40, 632, 1190, 52), "Most recent round auto-saves to BepInEx/config/BoplDraft_Save_Latest.txt. Press TAB anytime to inspect builds.", subtitle);
    }
   }
 
-  void Inspect() {
-   // Subtle dim scrim behind overlay so builds + scores pop cleanly over gameplay or draft screens
-   Fill(new Rect(0, 0, 1280, 720), Alpha(Color.black, 0.62f));
-   Rect outer = new Rect(36, 26, 1208, 668);
-   Round(outer, Alpha(Ink, 0.96f));
-   Border(outer, Mint, 2f);
-   Fill(new Rect(outer.x, outer.y, outer.width, 5), Mint);
+  // ==================== END-OF-MATCH RECAP SCREEN ====================
+  void Recap() {
+   var builds = Plugin.Match.Builds.Values.OrderByDescending(b => Plugin.Match.Score(b.Team)).ThenByDescending(b => b.Kills).ThenBy(b => b.Id).ToList();
+   int winTeam = Plugin.Match.Scores.OrderByDescending(kv => kv.Value).FirstOrDefault().Key;
+   int winScore = Plugin.Match.Score(winTeam);
+   Color winFill, winBorder;
+   GetTeamColors(winTeam, out winFill, out winBorder);
+   var winners = builds.Where(b => b.Team == winTeam).ToList();
 
-   // Top Header: Round info + Team Scores scoreboard
-   TextAt(new Rect(56, 38, 360, 32), (Plugin.Online ? "ONLINE DRAFT" : "BOPL DRAFT") + "  ·  ROUND " + (Plugin.Match.Rounds + 1), Text(22, White, TextAnchor.MiddleLeft, true));
-   TextAt(new Rect(56, 68, 360, 20), "FIRST TO " + Plugin.Match.Goal + " WINS  |  PERKS SORTED NEWEST FIRST", Text(12, Muted, TextAnchor.MiddleLeft, true));
-
-   var teamScores = Plugin.Match.Scores.OrderBy(x => x.Key).ToList();
-   float pillW = 138f, pillGap = 10f;
-   float totalScoreW = teamScores.Count * pillW + Math.Max(0, teamScores.Count - 1) * pillGap;
-   float scoreX = 1224f - totalScoreW - 140f;
-   for (int t = 0; t < teamScores.Count; t++) {
-    int team = teamScores[t].Key;
-    int sc = teamScores[t].Value;
-    Color tc = PlayerColors[(team + 4) % 4];
-    Rect sr = new Rect(scoreX + t * (pillW + pillGap), 42, pillW, 42);
-    Round(sr, Alpha(tc, 0.18f));
-    Border(sr, Alpha(tc, 0.75f), 1.5f);
-    TextAt(sr, "TEAM " + (team + 1) + "   " + sc + "/" + Plugin.Match.Goal, Text(15, White, TextAnchor.MiddleCenter, true));
+   // Champion Banner
+   Rect banner = new Rect(36, 94, 1208, 92);
+   RoundBox(banner, Color.Lerp(winFill, Ink, 0.35f), winBorder, 2.2f);
+   float bx = banner.x + 18f;
+   for (int i = 0; i < winners.Count; i++) {
+    DrawBopl(new Rect(bx + i * 52f, banner.y + 18f, 56f, 56f), winners[i].Id);
    }
-   Round(new Rect(1096, 46, 128, 34), Alpha(Panel, 0.9f));
-   TextAt(new Rect(1096, 46, 128, 34), "TAB TO CLOSE", Text(12, Muted, TextAnchor.MiddleCenter, true));
+   float textX = bx + Math.Max(1, winners.Count) * 52f + 16f;
+   string winNames = winners.Count > 0 ? String.Join(" & ", winners.Select(w => DraftNet.PlayerLabel(w.Id)).ToArray()) : ("TEAM " + (winTeam + 1));
+   ShadowTextAt(new Rect(textX, banner.y + 10, 620, 38), "MATCH CHAMPIONS  ·  " + winNames, 24, White, TextAnchor.MiddleLeft, true);
+   string durStr = FormatDuration(Plugin.Match.TotalMatchSeconds);
+   string fastStr = Plugin.Match.FastestRoundSeconds > 0.05f ? (Plugin.Match.FastestRoundSeconds.ToString("0.0") + "s") : "--";
+   TextAt(new Rect(textX, banner.y + 50, 680, 26),
+    "Final Score: " + winScore + "/" + Plugin.Match.Goal + "   |   " + Plugin.Match.Rounds + " Rounds" +
+    (Plugin.Match.Draws > 0 ? (" (" + Plugin.Match.Draws + " draws)") : "") +
+    "   |   Match Time: " + durStr + "   |   Fastest Round: " + fastStr,
+    Text(14, White, TextAnchor.MiddleLeft, true));
 
-   Fill(new Rect(54, 96, 1172, 1.5f), Alpha(Mint, 0.35f));
+   if (Action(new Rect(banner.xMax - 196, banner.y + 26, 178, 40), inspector ? "CLOSE BUILDS" : "FULL BUILDS / TAB", false, true, Mint)) {
+    inspector = !inspector;
+   }
+
+   // Auto-computed Match Awards Row
+   var awards = ComputeAwards(builds);
+   float awY = 198f;
+   if (awards.Count > 0) {
+    float awGap = 12f;
+    float awW = (1208f - awGap * (awards.Count - 1)) / awards.Count;
+    for (int i = 0; i < awards.Count; i++) {
+     var aw = awards[i];
+     Rect ar = new Rect(36 + i * (awW + awGap), awY, awW, 56);
+     RoundBox(ar, Alpha(Panel, 0.94f), Alpha(aw.Accent, 0.72f), 1.5f);
+     DrawBopl(new Rect(ar.x + 10, ar.y + 11, 34, 34), aw.PlayerId);
+     TextAt(new Rect(ar.x + 52, ar.y + 6, ar.width - 60, 18), aw.Title, Text(11, aw.Accent, TextAnchor.MiddleLeft, true));
+     TextAt(new Rect(ar.x + 52, ar.y + 24, ar.width - 60, 24), aw.Detail, Text(13, White, TextAnchor.MiddleLeft, true));
+    }
+   }
+
+   // Player Recap Cards
+   float cardY = awards.Count > 0 ? 266f : 204f;
+   float cardH = awards.Count > 0 ? 314f : 376f;
+   float colGap = 12f;
+   float colW = (1208f - colGap * Math.Max(0, builds.Count - 1)) / Math.Max(1, builds.Count);
+   for (int i = 0; i < builds.Count; i++) {
+    var b = builds[i];
+    bool isChamp = b.Team == winTeam;
+    Color tFill, tBorder;
+    GetTeamColors(b.Team, out tFill, out tBorder);
+    Rect cr = new Rect(36 + i * (colW + colGap), cardY, colW, cardH);
+    RoundBox(cr, Alpha(Panel, 0.94f), isChamp ? Gold : Alpha(tBorder, 0.75f), isChamp ? 2.2f : 1.6f);
+
+    Rect ch = new Rect(cr.x + 10, cr.y + 10, cr.width - 20, 42);
+    Round(ch, Alpha(tFill, 0.30f));
+    DrawBopl(new Rect(ch.x + 6, ch.y + 5, 32, 32), b.Id);
+    ShadowTextAt(new Rect(ch.x + 44, ch.y, ch.width - 108, ch.height), DraftNet.PlayerLabel(b.Id), 15, White, TextAnchor.MiddleLeft, true);
+    ShadowTextAt(new Rect(ch.xMax - 64, ch.y, 56, ch.height), Plugin.Match.Score(b.Team) + " WINS", 13, isChamp ? Gold : tBorder, TextAnchor.MiddleRight, true);
+
+    // Compact Stats Strip
+    Rect st = new Rect(cr.x + 10, cr.y + 58, cr.width - 20, 40);
+    Round(st, Alpha(Ink, 0.72f));
+    float sW = st.width / 4f;
+    DrawMiniStat(new Rect(st.x, st.y, sW, st.height), "KILLS", b.Kills.ToString(), Mint);
+    DrawMiniStat(new Rect(st.x + sW, st.y, sW, st.height), "DEATHS", b.Deaths.ToString(), Coral);
+    DrawMiniStat(new Rect(st.x + sW * 2, st.y, sW, st.height), "PERKS", b.PerksPicked.ToString(), White);
+    DrawMiniStat(new Rect(st.x + sW * 3, st.y, sW, st.height), "REROLLS", b.RerollsUsed.ToString(), Gold);
+
+    // Equipped Weapons Row
+    float wy = cr.y + 106f;
+    if (b.Weapons.Count == 0) {
+     TextAt(new Rect(cr.x + 12, wy, cr.width - 24, 28), "No weapons equipped", Text(12, Coral, TextAnchor.MiddleCenter, true));
+    } else {
+     float ww = (cr.width - 20f - (b.Weapons.Count - 1) * 6f) / b.Weapons.Count;
+     for (int w = 0; w < b.Weapons.Count; w++) {
+      Rect wr = new Rect(cr.x + 10 + w * (ww + 6f), wy, ww, 30);
+      Round(wr, Alpha(CardBg, 0.9f));
+      Icon(new Rect(wr.x + 4, wr.y + 3, 24, 24), b.Weapons[w]);
+      TextAt(new Rect(wr.x + 31, wr.y, wr.width - 34, 30), b.Weapons[w], Text(11, White, TextAnchor.MiddleLeft, true));
+     }
+    }
+
+    // Top Perks Preview (highest stacked first, then newest)
+    var topPerks = b.Levels.Where(kv => kv.Value > 0)
+     .OrderByDescending(kv => kv.Value)
+     .ThenBy(kv => { var p = Catalog.Perk(kv.Key); return p != null ? -(int)p.Rarity : 0; })
+     .Take(4).ToList();
+    float py = cr.y + 144f;
+    TextAt(new Rect(cr.x + 12, py, cr.width - 24, 18), "SIGNATURE PERKS (" + b.Levels.Count + " total)", Text(11, Muted, TextAnchor.MiddleLeft, true));
+    if (topPerks.Count == 0) {
+     TextAt(new Rect(cr.x + 12, py + 24, cr.width - 24, 26), "No perks drafted", Text(13, Muted, TextAnchor.MiddleCenter));
+    } else {
+     for (int k = 0; k < topPerks.Count; k++) {
+      var perk = Catalog.Perk(topPerks[k].Key);
+      if (perk == null) continue;
+      int lvl = topPerks[k].Value;
+      Color rc = RarityColors[(int)perk.Rarity];
+      Rect pr = new Rect(cr.x + 10, py + 22 + k * 34f, cr.width - 20, 30);
+      Round(pr, Color.Lerp(Ink, rc, 0.14f));
+      if (perk.Weapon != null) Icon(new Rect(pr.x + 5, pr.y + 3, 24, 24), perk.Weapon);
+      else TextAt(new Rect(pr.x + 3, pr.y, 28, 30), "GEN", Text(10, rc, TextAnchor.MiddleCenter, true));
+      TextAt(new Rect(pr.x + 34, pr.y, pr.width - 96, 30), perk.Name, Text(13, rc, TextAnchor.MiddleLeft, true));
+      string lvLbl = perk.Rarity == Rarity.Unique ? "UNIQUE" : ("LVL " + lvl);
+      Round(new Rect(pr.xMax - 58, pr.y + 5, 52, 20), Alpha(rc, 0.22f));
+      TextAt(new Rect(pr.xMax - 58, pr.y + 5, 52, 20), lvLbl, Text(10, rc, TextAnchor.MiddleCenter, true));
+     }
+    }
+   }
+
+   // Bottom Continue Button
+   if (Plugin.Online) {
+    bool localReady = DraftNet.IsPlayerReady(DraftNet.LocalPlayerId);
+    int rCount = DraftNet.ReadyCount(), total = DraftNet.ActivePlayerCount();
+    string btnLbl = DraftNet.IsHost
+     ? "RETURN TO CHARACTER SELECT"
+     : (localReady ? "WAITING FOR HOST (" + rCount + "/" + total + ")" : "READY TO RETURN (" + rCount + "/" + total + ")");
+    if (Action(new Rect(36, 596, 1208, 56), btnLbl, !localReady || DraftNet.IsHost, !localReady || DraftNet.IsHost)) {
+     QueueUI(() => Plugin.Continue(DraftNet.IsHost));
+    }
+   } else {
+    if (Action(new Rect(36, 596, 1208, 56), "RETURN TO CHARACTER SELECT", true)) QueueUI(() => Activate(0));
+   }
+   TextAt(new Rect(40, 662, 1200, 26), "Press TAB to inspect complete builds. All progression resets in the next match.", Text(14, Muted, TextAnchor.MiddleCenter));
+  }
+
+  void DrawMiniStat(Rect r, string lbl, string val, Color col) {
+   TextAt(new Rect(r.x, r.y + 3, r.width, 14), lbl, Text(10, Muted, TextAnchor.MiddleCenter, true));
+   TextAt(new Rect(r.x, r.y + 17, r.width, 20), val, Text(15, col, TextAnchor.MiddleCenter, true));
+  }
+
+  sealed class MatchAward {
+   public string Title, Detail;
+   public int PlayerId;
+   public Color Accent;
+  }
+
+  List<MatchAward> ComputeAwards(List<Build> builds) {
+   var list = new List<MatchAward>();
+   if (builds == null || builds.Count == 0) return list;
+
+   var topKiller = builds.OrderByDescending(b => b.Kills).FirstOrDefault();
+   if (topKiller != null && topKiller.Kills > 0) {
+    list.Add(new MatchAward { Title = "DEADLIEST", Detail = DraftNet.PlayerLabel(topKiller.Id) + " (" + topKiller.Kills + " kills)", PlayerId = topKiller.Id, Accent = Coral });
+   }
+
+   Build bestStackBuild = null;
+   string bestStackPerk = null;
+   int bestStackLvl = 0;
+   for (int i = 0; i < builds.Count; i++) {
+    foreach (var kv in builds[i].Levels) {
+     if (kv.Value > bestStackLvl) { bestStackLvl = kv.Value; bestStackBuild = builds[i]; bestStackPerk = kv.Key; }
+    }
+   }
+   if (bestStackBuild != null && bestStackLvl >= 2) {
+    var pd = Catalog.Perk(bestStackPerk);
+    string pn = pd != null ? pd.Name : bestStackPerk;
+    list.Add(new MatchAward { Title = "BIGGEST STACK", Detail = pn + " LVL " + bestStackLvl, PlayerId = bestStackBuild.Id, Accent = RarityColors[1] });
+   }
+
+   var survivor = builds.OrderBy(b => b.Deaths).ThenByDescending(b => Plugin.Match.Score(b.Team)).FirstOrDefault();
+   if (survivor != null) {
+    list.Add(new MatchAward { Title = "SURVIVOR", Detail = DraftNet.PlayerLabel(survivor.Id) + " (" + survivor.Deaths + " deaths)", PlayerId = survivor.Id, Accent = Mint });
+   }
+
+   var gambler = builds.OrderByDescending(b => b.RerollsUsed).FirstOrDefault();
+   if (gambler != null && gambler.RerollsUsed > 0) {
+    list.Add(new MatchAward { Title = "HIGH ROLLER", Detail = DraftNet.PlayerLabel(gambler.Id) + " (" + gambler.RerollsUsed + " rerolls)", PlayerId = gambler.Id, Accent = Gold });
+   } else {
+    var skipper = builds.OrderByDescending(b => b.SkipsUsed).FirstOrDefault();
+    if (skipper != null && skipper.SkipsUsed > 0) {
+     list.Add(new MatchAward { Title = "MINIMALIST", Detail = DraftNet.PlayerLabel(skipper.Id) + " (" + skipper.SkipsUsed + " skips)", PlayerId = skipper.Id, Accent = Gold });
+    }
+   }
+   return list;
+  }
+
+  static string FormatDuration(float sec) {
+   if (sec <= 0.5f) return "--";
+   int total = Mathf.RoundToInt(sec);
+   int m = total / 60;
+   int s = total % 60;
+   return m + ":" + s.ToString("00");
+  }
+
+  // ==================== TAB BUILDS + SCORES OVERLAY ====================
+  void Inspect() {
+   Fill(new Rect(0, 0, 1280, 720), Alpha(Color.black, 0.64f));
+   Rect outer = new Rect(36, 24, 1208, 672);
+   RoundBox(outer, Alpha(Ink, 0.96f), Mint, 2f);
+
+   string headerTitle = Plugin.SandboxMode
+    ? "SANDBOX MODE"
+    : ((Plugin.Online ? "ONLINE DRAFT" : "BOPL DRAFT") + "  ·  ROUND " + (Plugin.Match.Rounds + 1));
+   TextAt(new Rect(56, 36, 360, 30), headerTitle, Text(22, White, TextAnchor.MiddleLeft, true));
+   TextAt(new Rect(56, 66, 380, 20), Plugin.SandboxMode ? "PRESS F9 TO EDIT WEAPONS & PERKS  |  TAB TO CLOSE" : ("FIRST TO " + Plugin.Match.Goal + " WINS  |  PERKS SORTED NEWEST FIRST"), Text(12, Muted, TextAnchor.MiddleLeft, true));
+
+   // Host-only Restart Round (with confirmation) + Sandbox quick buttons!
+   bool canRestart = Plugin.State == DraftPhase.Fighting && (!Plugin.Online || DraftNet.IsHost);
+   float rightEdge = 1226f;
+
+   Round(new Rect(rightEdge - 116f, 44, 116, 34), Alpha(Panel, 0.95f));
+   TextAt(new Rect(rightEdge - 116f, 44, 116, 34), "TAB TO CLOSE", Text(11, Muted, TextAnchor.MiddleCenter, true));
+   rightEdge -= 126f;
+
+   if (Plugin.SandboxMode && !Plugin.Online) {
+    if (Action(new Rect(rightEdge - 166f, 42, 166, 38), "EDIT BUILD  (F9)", true, true, Gold)) {
+     inspector = false;
+     confirmRestartRound = false;
+     sandboxEditor = true;
+     EnsureValidSandboxPlayer();
+    }
+    rightEdge -= 176f;
+    if (Action(new Rect(rightEdge - 122f, 42, 122, 38), "NEXT ARENA", false, true, Mint)) {
+     inspector = false;
+     confirmRestartRound = false;
+     QueueUI(() => Plugin.RestartCurrentRound(true));
+    }
+    rightEdge -= 132f;
+   }
+
+   if (canRestart) {
+    if (!confirmRestartRound) {
+     if (Action(new Rect(rightEdge - 144f, 42, 144, 38), "RESTART ROUND", false, true, Coral)) {
+      confirmRestartRound = true;
+     }
+     rightEdge -= 154f;
+    } else {
+     if (Action(new Rect(rightEdge - 84f, 42, 84, 38), "CANCEL", false, true, Muted)) {
+      confirmRestartRound = false;
+     }
+     rightEdge -= 92f;
+     if (Action(new Rect(rightEdge - 152f, 42, 152, 38), "CONFIRM RESTART", true, true, Coral)) {
+      confirmRestartRound = false;
+      inspector = false;
+      QueueUI(() => Plugin.RestartCurrentRound(false));
+     }
+     rightEdge -= 162f;
+    }
+   }
+
+   // Team Scoreboard with colored Bopls on Team Color Backgrounds
+   if (!Plugin.SandboxMode) {
+    DrawScoreboardStrip(rightEdge, 39f, 44f);
+   }
+
+   Fill(new Rect(54, 94, 1172, 1.5f), Alpha(Mint, 0.30f));
 
    // Side-by-side Player Columns
    var builds = Plugin.Match.Builds.Values.OrderBy(x => x.Team).ThenBy(x => x.Id).ToList();
    if (builds.Count == 0) return;
    float colGap = 14f;
    float colW = (1172f - colGap * (builds.Count - 1)) / builds.Count;
-   float colY = 108f;
-   float colH = 572f;
+   float colY = 106f;
+   float colH = 574f;
 
    for (int i = 0; i < builds.Count; i++) {
     var b = builds[i];
-    Color tc = PlayerColors[(b.Team + 4) % 4];
+    Color tFill, tBorder;
+    GetTeamColors(b.Team, out tFill, out tBorder);
     Rect col = new Rect(54 + i * (colW + colGap), colY, colW, colH);
-    Round(col, Alpha(Panel, 0.92f));
-    Fill(new Rect(col.x, col.y, col.width, 4), tc);
+    RoundBox(col, Alpha(Panel, 0.93f), Alpha(tBorder, 0.65f), 1.8f);
 
-    // Player Name & Meta
-    TextAt(new Rect(col.x + 12, col.y + 10, col.width - 110, 26), DraftNet.PlayerLabel(b.Id), Text(17, White, TextAnchor.MiddleLeft, true));
-    TextAt(new Rect(col.xMax - 104, col.y + 10, 92, 26), Plugin.Match.Score(b.Team) + " WINS", Text(14, tc, TextAnchor.MiddleRight, true));
-    TextAt(new Rect(col.x + 12, col.y + 35, col.width - 24, 18), "Rerolls: " + b.Credits + "   |   Weapon Slots: " + b.Weapons.Count + "/" + b.MaxWeaponSlots, Text(12, Muted, TextAnchor.MiddleLeft));
+    // Column Header with Colored Bopl Slime + Team tint
+    Rect ch = new Rect(col.x + 8, col.y + 8, col.width - 16, 42);
+    Round(ch, Alpha(tFill, 0.28f));
+    DrawBopl(new Rect(ch.x + 6, ch.y + 5, 32, 32), b.Id);
+    ShadowTextAt(new Rect(ch.x + 44, ch.y, ch.width - 130, ch.height), DraftNet.PlayerLabel(b.Id), 16, White, TextAnchor.MiddleLeft, true);
+    if (!Plugin.SandboxMode) {
+     ShadowTextAt(new Rect(ch.xMax - 86, ch.y, 78, ch.height), Plugin.Match.Score(b.Team) + " WINS", 14, tBorder, TextAnchor.MiddleRight, true);
+    }
+
+    TextAt(new Rect(col.x + 12, col.y + 54, col.width - 24, 18),
+     Plugin.SandboxMode ? ("Weapons: " + b.Weapons.Count + "/" + b.MaxWeaponSlots + "   |   Active Perks: " + b.Levels.Count)
+      : ("Rerolls: " + b.Credits + "   |   Weapon Slots: " + b.Weapons.Count + "/" + b.MaxWeaponSlots),
+     Text(12, Muted, TextAnchor.MiddleLeft));
 
     // Equipped Weapons Strip
-    Rect wepBox = new Rect(col.x + 10, col.y + 58, col.width - 20, 44);
+    Rect wepBox = new Rect(col.x + 10, col.y + 76, col.width - 20, 44);
     Round(wepBox, Alpha(Ink, 0.72f));
     if (b.Weapons.Count == 0) {
      TextAt(wepBox, "NO WEAPONS EQUIPPED", Text(12, Coral, TextAnchor.MiddleCenter, true));
@@ -735,7 +1258,7 @@ namespace BoplDraft {
      float wItemW = (wepBox.width - 12f) / Math.Max(1, b.Weapons.Count);
      for (int w = 0; w < b.Weapons.Count; w++) {
       Rect wr = new Rect(wepBox.x + 6 + w * wItemW, wepBox.y + 5, wItemW - 4, 34);
-      Round(wr, Alpha(CardBg, 0.85f));
+      Round(wr, Alpha(CardBg, 0.90f));
       Icon(new Rect(wr.x + 4, wr.y + 3, 28, 28), b.Weapons[w]);
       TextAt(new Rect(wr.x + 35, wr.y, wr.width - 38, 34), b.Weapons[w], Text(12, White, TextAnchor.MiddleLeft, true));
      }
@@ -743,9 +1266,9 @@ namespace BoplDraft {
 
     // Perks List (Most Recent on Top, Rarity Colored, With Ability Icons!)
     var ordered = b.OrderedPerkIds();
-    TextAt(new Rect(col.x + 12, col.y + 108, col.width - 24, 18), "PERKS (" + ordered.Count + ")  ·  MOST RECENT ON TOP", Text(11, Muted, TextAnchor.MiddleLeft, true));
+    TextAt(new Rect(col.x + 12, col.y + 126, col.width - 24, 18), "PERKS (" + ordered.Count + ")  ·  MOST RECENT ON TOP", Text(11, Muted, TextAnchor.MiddleLeft, true));
 
-    Rect scrollViewRect = new Rect(col.x + 8, col.y + 128, col.width - 16, col.height - 136);
+    Rect scrollViewRect = new Rect(col.x + 8, col.y + 146, col.width - 16, col.height - 154);
     float rowH = 58f, rowGap = 6f;
     float contentH = Math.Max(scrollViewRect.height, ordered.Count * (rowH + rowGap) + 4f);
     int scrollIdx = i < inspectScrolls.Length ? i : 0;
@@ -764,34 +1287,206 @@ namespace BoplDraft {
       Color effectiveCol = on ? rarCol : Alpha(rarCol, 0.55f);
 
       Rect row = new Rect(0, k * (rowH + rowGap), innerW, rowH);
-      Round(row, on ? Color.Lerp(CardBg, rarCol, 0.10f) : Alpha(Ink, 0.7f));
-      Fill(new Rect(row.x, row.y + 3, 4, row.height - 6), effectiveCol);
+      Round(row, on ? Color.Lerp(CardBg, rarCol, 0.11f) : Alpha(Ink, 0.72f));
+      Round(new Rect(row.x + 2, row.y + 6, 4, row.height - 12), effectiveCol);
 
-      // Left icon box (weapon icon if ability perk, or rarity-colored GEN badge)
-      Rect iconBox = new Rect(row.x + 10, row.y + 10, 38, 38);
-      Round(iconBox, Alpha(Ink, 0.85f));
-      Border(iconBox, Alpha(effectiveCol, 0.55f), 1f);
+      // Left icon box (rounded box — zero thin square!)
+      Rect iconBox = new Rect(row.x + 12, row.y + 10, 38, 38);
+      RoundBox(iconBox, Alpha(Ink, 0.88f), Alpha(effectiveCol, 0.65f), 1.4f);
       if (perk.Weapon != null) {
        Icon(new Rect(iconBox.x + 3, iconBox.y + 3, 32, 32), perk.Weapon);
       } else {
        TextAt(iconBox, "GEN", Text(12, effectiveCol, TextAnchor.MiddleCenter, true));
       }
 
-      // Right-aligned tier pill
+      // Right-aligned tier pill (uses pillStyle via Round — zero weird seam line!)
       string tierText = perk.Rarity == Rarity.Unique ? "UNIQUE" : (perk.Rarity == Rarity.Rare ? ("T" + lvl + "/3") : ("LVL " + lvl));
       if (!on) tierText = "DORMANT";
-      float badgeW = on ? 62f : 72f;
-      Rect badge = new Rect(row.xMax - badgeW - 8, row.y + 7, badgeW, 19);
+      float badgeW = on ? 64f : 74f;
+      Rect badge = new Rect(row.xMax - badgeW - 8, row.y + 7, badgeW, 20);
       Round(badge, Alpha(on ? rarCol : Coral, 0.22f));
       TextAt(badge, tierText, Text(11, on ? rarCol : Coral, TextAnchor.MiddleCenter, true));
 
-      // Perk Name in rarity color + Active description underneath
-      TextAt(new Rect(row.x + 56, row.y + 5, row.width - 66 - badgeW, 22), perk.Name, Text(14, effectiveCol, TextAnchor.MiddleLeft, true));
-      TextAt(new Rect(row.x + 56, row.y + 26, row.width - 64, 28), perk.FormatActiveSummary(lvl), Text(12, on ? White : Muted, TextAnchor.MiddleLeft));
+      TextAt(new Rect(row.x + 58, row.y + 5, row.width - 68 - badgeW, 22), perk.Name, Text(14, effectiveCol, TextAnchor.MiddleLeft, true));
+      TextAt(new Rect(row.x + 58, row.y + 26, row.width - 66, 28), perk.FormatActiveSummary(lvl), Text(12, on ? White : Muted, TextAnchor.MiddleLeft));
      }
     }
     GUI.EndScrollView();
    }
+  }
+
+  // ==================== SANDBOX BUILD EDITOR (F9) ====================
+  void SandboxEditor() {
+   EnsureValidSandboxPlayer();
+   Build b;
+   if (Plugin.Match == null || !Plugin.Match.Builds.TryGetValue(sandboxPlayerId, out b)) return;
+
+   Fill(new Rect(0, 0, 1280, 720), Alpha(Color.black, 0.68f));
+   Rect outer = new Rect(28, 20, 1224, 680);
+   RoundBox(outer, Alpha(Ink, 0.97f), Gold, 2f);
+
+   // Header
+   TextAt(new Rect(48, 30, 350, 32), "SANDBOX BUILD EDITOR", Text(23, Gold, TextAnchor.MiddleLeft, true));
+   TextAt(new Rect(48, 62, 420, 18), "Pick any weapons & perks freely, then click APPLY & RESTART", Text(12, Muted, TextAnchor.MiddleLeft));
+
+   // Player selector tabs (supports 1 to 4 local sandbox players!)
+   var allBuilds = Plugin.Match.Builds.Values.OrderBy(x => x.Id).ToList();
+   float px = 440f;
+   for (int i = 0; i < allBuilds.Count; i++) {
+    var pb = allBuilds[i];
+    bool sel = pb.Id == sandboxPlayerId;
+    Color tf, tb;
+    GetTeamColors(pb.Team, out tf, out tb);
+    Rect pr = new Rect(px + i * 136f, 36, 128, 40);
+    RoundBox(pr, sel ? Color.Lerp(tf, Ink, 0.2f) : Alpha(Panel, 0.85f), sel ? Gold : Alpha(tb, 0.55f), sel ? 2f : 1.2f);
+    DrawBopl(new Rect(pr.x + 6, pr.y + 6, 28, 28), pb.Id);
+    ShadowTextAt(new Rect(pr.x + 38, pr.y, pr.width - 42, pr.height), "PLAYER " + pb.Id, 13, White, TextAnchor.MiddleLeft, true);
+    if (GUI.Button(pr, GUIContent.none, GUIStyle.none)) { sandboxPlayerId = pb.Id; sandboxPerkScroll = Vector2.zero; }
+   }
+
+   if (Action(new Rect(1118, 38, 114, 36), "CLOSE  (F9)", false, true, Muted)) sandboxEditor = false;
+   Fill(new Rect(46, 88, 1188, 1.5f), Alpha(Gold, 0.35f));
+
+   // --- LEFT COLUMN: WEAPONS (460px) ---
+   Rect leftPane = new Rect(46, 100, 466, 584);
+   RoundBox(leftPane, Alpha(Panel, 0.90f), Alpha(Mint, 0.35f), 1.5f);
+   TextAt(new Rect(leftPane.x + 14, leftPane.y + 10, 438, 22), "EQUIPPED WEAPONS (" + b.Weapons.Count + " / " + b.MaxWeaponSlots + ")", Text(14, Mint, TextAnchor.MiddleLeft, true));
+
+   for (int s = 0; s < 3; s++) {
+    Rect sr = new Rect(leftPane.x + 12 + s * 149f, leftPane.y + 38, 143, 44);
+    bool locked = s >= b.MaxWeaponSlots;
+    RoundBox(sr, locked ? Alpha(Coral, 0.16f) : Alpha(Ink, 0.85f), locked ? Alpha(Coral, 0.5f) : Alpha(Mint, 0.45f), 1.2f);
+    if (s < b.Weapons.Count) {
+     Icon(new Rect(sr.x + 5, sr.y + 6, 30, 30), b.Weapons[s]);
+     TextAt(new Rect(sr.x + 38, sr.y, sr.width - 62, sr.height), b.Weapons[s], Text(12, White, TextAnchor.MiddleLeft, true));
+     if (Action(new Rect(sr.xMax - 24, sr.y + 10, 20, 24), "X", false, true, Coral)) {
+      b.Weapons.RemoveAt(s);
+      break;
+     }
+    } else {
+     TextAt(sr, locked ? "LOCKED" : "EMPTY", Text(11, locked ? Coral : Muted, TextAnchor.MiddleCenter, true));
+    }
+   }
+
+   TextAt(new Rect(leftPane.x + 14, leftPane.y + 90, 438, 18), "CLICK ANY WEAPON TO EQUIP / REMOVE (29 WEAPONS)", Text(11, Muted, TextAnchor.MiddleLeft, true));
+   int cols = 3;
+   float wGap = 6f;
+   float wBtnW = (leftPane.width - 24f - (cols - 1) * wGap) / cols;
+   float wBtnH = 34f;
+   for (int i = 0; i < Plugin.Names.Length; i++) {
+    string wName = Plugin.Names[i];
+    int col = i % cols;
+    int row = i / cols;
+    Rect wr = new Rect(leftPane.x + 12 + col * (wBtnW + wGap), leftPane.y + 112 + row * (wBtnH + 4f), wBtnW, wBtnH);
+    bool eq = b.Equipped(wName);
+    RoundBox(wr, eq ? Color.Lerp(CardBg, Mint, 0.25f) : Alpha(Ink, 0.72f), eq ? Mint : Alpha(Muted, 0.25f), eq ? 1.5f : 1f);
+    Icon(new Rect(wr.x + 4, wr.y + 4, 26, 26), wName);
+    TextAt(new Rect(wr.x + 33, wr.y, wr.width - 36, wr.height), wName, Text(11, eq ? Mint : White, TextAnchor.MiddleLeft, eq));
+    if (GUI.Button(wr, GUIContent.none, GUIStyle.none)) {
+     if (eq) {
+      b.Weapons.RemoveAll(x => String.Equals(x, wName, StringComparison.OrdinalIgnoreCase));
+     } else if (b.MaxWeaponSlots > 0) {
+      if (b.Weapons.Count >= b.MaxWeaponSlots) b.Weapons[b.Weapons.Count - 1] = wName;
+      else b.Weapons.Add(wName);
+     }
+    }
+   }
+
+   // Left bottom controls
+   float by = leftPane.yMax - 54f;
+   if (Action(new Rect(leftPane.x + 12, by, 126, 42), "CLEAR PERKS", false, true, Coral)) {
+    b.Levels.Clear();
+    b.PerkOrder.Clear();
+   }
+   if (Action(new Rect(leftPane.x + 144, by, 126, 42), "NEXT ARENA", false, true, Gold)) {
+    sandboxEditor = false;
+    QueueUI(() => Plugin.RestartCurrentRound(true));
+   }
+   if (Action(new Rect(leftPane.x + 276, by, 178, 42), "APPLY & RESTART", true, true, Mint)) {
+    sandboxEditor = false;
+    QueueUI(() => Plugin.RestartCurrentRound(false));
+   }
+
+   // --- RIGHT COLUMN: PERKS (708px) ---
+   Rect rightPane = new Rect(524, 100, 710, 584);
+   RoundBox(rightPane, Alpha(Panel, 0.90f), Alpha(Gold, 0.35f), 1.5f);
+
+   // Category Filter Chips
+   var filters = new List<string> { "EQUIPPED", "GENERAL", "ALL" };
+   for (int i = 0; i < b.Weapons.Count; i++) filters.Add(b.Weapons[i]);
+   if (!filters.Contains(sandboxFilter)) sandboxFilter = "EQUIPPED";
+   float fx = rightPane.x + 12f;
+   for (int i = 0; i < filters.Count; i++) {
+    string f = filters[i];
+    float fw = Math.Max(74f, f.Length * 8.2f + 18f);
+    if (fx + fw > rightPane.xMax - 12f) break;
+    if (Action(new Rect(fx, rightPane.y + 10, fw, 28), f.ToUpperInvariant(), sandboxFilter == f, true, Gold)) {
+     sandboxFilter = f;
+     sandboxPerkScroll = Vector2.zero;
+    }
+    fx += fw + 6f;
+   }
+
+   // Filtered Perks List
+   var filtered = new List<PerkDef>();
+   for (int i = 0; i < Catalog.Perks.Count; i++) {
+    var pk = Catalog.Perks[i];
+    if (sandboxFilter == "ALL") filtered.Add(pk);
+    else if (sandboxFilter == "GENERAL") { if (pk.Weapon == null) filtered.Add(pk); }
+    else if (sandboxFilter == "EQUIPPED") { if (pk.Weapon == null || b.Equipped(pk.Weapon)) filtered.Add(pk); }
+    else if (String.Equals(pk.Weapon, sandboxFilter, StringComparison.OrdinalIgnoreCase)) filtered.Add(pk);
+   }
+
+   Rect pScrollRect = new Rect(rightPane.x + 10, rightPane.y + 46, rightPane.width - 20, rightPane.height - 56);
+   float prH = 52f, prGap = 5f;
+   float pContentH = Math.Max(pScrollRect.height, filtered.Count * (prH + prGap) + 6f);
+   sandboxPerkScroll = GUI.BeginScrollView(pScrollRect, sandboxPerkScroll, new Rect(0, 0, pScrollRect.width - 18, pContentH));
+   float pInnerW = pScrollRect.width - 20f;
+   for (int i = 0; i < filtered.Count; i++) {
+    var perk = filtered[i];
+    int lvl = b.Level(perk.Id);
+    int maxT = perk.EffectiveMaxTier();
+    Color rc = RarityColors[(int)perk.Rarity];
+    Rect rr = new Rect(0, i * (prH + prGap), pInnerW, prH);
+    RoundBox(rr, lvl > 0 ? Color.Lerp(CardBg, rc, 0.16f) : Alpha(Ink, 0.72f), lvl > 0 ? rc : Alpha(Muted, 0.22f), lvl > 0 ? 1.5f : 1f);
+
+    Rect ib = new Rect(rr.x + 8, rr.y + 8, 36, 36);
+    RoundBox(ib, Alpha(Ink, 0.90f), Alpha(rc, 0.55f), 1.2f);
+    if (perk.Weapon != null) Icon(new Rect(ib.x + 3, ib.y + 3, 30, 30), perk.Weapon);
+    else TextAt(ib, "GEN", Text(11, rc, TextAnchor.MiddleCenter, true));
+
+    TextAt(new Rect(rr.x + 52, rr.y + 4, rr.width - 205, 20), perk.Name + "  (" + perk.Rarity + ")", Text(13, rc, TextAnchor.MiddleLeft, true));
+    TextAt(new Rect(rr.x + 52, rr.y + 24, rr.width - 205, 24), lvl > 0 ? perk.FormatActiveSummary(lvl) : perk.Description, Text(11, lvl > 0 ? White : Muted, TextAnchor.MiddleLeft));
+
+    // - / LVL / + buttons
+    float ctlX = rr.xMax - 142f;
+    if (Action(new Rect(ctlX, rr.y + 11, 34, 30), "-", false, lvl > 0, Coral)) {
+     if (lvl <= 1) { b.Levels.Remove(perk.Id); b.PerkOrder.RemoveAll(x => String.Equals(x, perk.Id, StringComparison.OrdinalIgnoreCase)); }
+     else b.Levels[perk.Id] = lvl - 1;
+     b.TrimWeaponSlots();
+    }
+    string lvText = lvl == 0 ? "0" : (perk.Rarity == Rarity.Unique ? "ON" : (perk.Rarity == Rarity.Rare ? (lvl + "/3") : ("L" + lvl)));
+    Round(new Rect(ctlX + 38, rr.y + 11, 56, 30), Alpha(Ink, 0.85f));
+    TextAt(new Rect(ctlX + 38, rr.y + 11, 56, 30), lvText, Text(13, lvl > 0 ? Mint : Muted, TextAnchor.MiddleCenter, true));
+    if (Action(new Rect(ctlX + 98, rr.y + 11, 34, 30), "+", false, lvl < maxT, Mint)) {
+     // Auto-clear mutually exclusive partner in sandbox so switching is effortless!
+     if (!String.IsNullOrEmpty(perk.ExclusiveGroup)) {
+      var toRemove = b.Levels.Keys.Where(k => {
+       if (String.Equals(k, perk.Id, StringComparison.OrdinalIgnoreCase)) return false;
+       var other = Catalog.Perk(k);
+       return other != null && String.Equals(other.ExclusiveGroup, perk.ExclusiveGroup, StringComparison.OrdinalIgnoreCase);
+      }).ToList();
+      for (int r = 0; r < toRemove.Count; r++) {
+       b.Levels.Remove(toRemove[r]);
+       b.PerkOrder.RemoveAll(x => String.Equals(x, toRemove[r], StringComparison.OrdinalIgnoreCase));
+      }
+     }
+     b.Levels[perk.Id] = lvl + 1;
+     b.RecordPerkPicked(perk.Id);
+     b.TrimWeaponSlots();
+    }
+   }
+   GUI.EndScrollView();
   }
  }
 }

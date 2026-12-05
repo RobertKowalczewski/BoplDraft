@@ -50,7 +50,6 @@ namespace BoplDraft {
    LatestSavePath = Path.Combine(configRoot, "BoplDraft_Save_Latest.txt");
    try {
     if (!Directory.Exists(configRoot)) Directory.CreateDirectory(configRoot);
-    if (!Directory.Exists(SavesDirectory)) Directory.CreateDirectory(SavesDirectory);
    } catch { }
   }
 
@@ -554,25 +553,35 @@ namespace BoplDraft {
   }
  }
 
- // ==================== PER-ROUND HUMAN-EDITABLE SAVE / LOAD ====================
+ // ==================== LATEST-ROUND HUMAN-EDITABLE SAVE / LOAD ====================
  public sealed class MatchSaveData {
   public int Round;
   public int Goal = 10;
   public int Seed;
+  public int Draws;
+  public float FastestRoundSeconds;
+  public float LongestRoundSeconds;
+  public float TotalMatchSeconds;
   public Dictionary<int, int> Scores = new Dictionary<int, int>();
   public List<BuildSnapshot> Builds = new List<BuildSnapshot>();
  }
 
  public static class MatchSaveManager {
+  static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
+
   public static string Serialize(Engine match) {
    if (match == null) return "";
    var sb = new StringBuilder(1024);
-   sb.AppendLine("# Bopl Draft Per-Round Save File (Human-Editable)");
-   sb.AppendLine("# Format: P<id>=Team:<team>|Rerolls:<credits>|Losses:<losses>|Weapons:<w1,w2,...>|Perks:<perkId:lvl,...>");
-   sb.AppendLine("Version=2");
+   sb.AppendLine("# Bopl Draft Latest-Round Save File (Human-Editable)");
+   sb.AppendLine("# Format: P<id>=Team:<team>|Rerolls:<credits>|Losses:<losses>|Kills:<k>|Deaths:<d>|Stats:<perks,rerolls,skips,weps>|Weapons:<w1,w2,...>|Perks:<perkId:lvl,...>");
+   sb.AppendLine("Version=3");
    sb.AppendLine("Round=" + match.Rounds);
    sb.AppendLine("Goal=" + match.Goal);
    sb.AppendLine("Seed=" + match.Seed);
+   sb.AppendLine("Draws=" + match.Draws);
+   sb.AppendLine("FastestRound=" + match.FastestRoundSeconds.ToString("0.###", Inv));
+   sb.AppendLine("LongestRound=" + match.LongestRoundSeconds.ToString("0.###", Inv));
+   sb.AppendLine("TotalSeconds=" + match.TotalMatchSeconds.ToString("0.###", Inv));
    sb.Append("Scores=");
    sb.AppendLine(String.Join(",", match.Scores.OrderBy(x => x.Key).Select(x => x.Key + ":" + x.Value).ToArray()));
    foreach (var b in match.Builds.Values.OrderBy(x => x.Id)) {
@@ -589,6 +598,9 @@ namespace BoplDraft {
     sb.Append("Team:").Append(b.Team);
     sb.Append("|Rerolls:").Append(b.Credits);
     sb.Append("|Losses:").Append(b.Losses);
+    sb.Append("|Kills:").Append(b.Kills);
+    sb.Append("|Deaths:").Append(b.Deaths);
+    sb.Append("|Stats:").Append(b.PerksPicked).Append(',').Append(b.RerollsUsed).Append(',').Append(b.SkipsUsed).Append(',').Append(b.WeaponsPicked);
     sb.Append("|Weapons:").Append(weps);
     sb.Append("|Perks:").Append(perks);
     sb.AppendLine();
@@ -609,9 +621,14 @@ namespace BoplDraft {
      string key = line.Substring(0, eq).Trim();
      string val = line.Substring(eq + 1).Trim();
      int iv;
+     float fv;
      if (key == "Round" && int.TryParse(val, out iv)) data.Round = Math.Max(0, iv);
      else if (key == "Goal" && int.TryParse(val, out iv)) data.Goal = Math.Max(1, iv);
      else if (key == "Seed" && int.TryParse(val, out iv)) data.Seed = iv;
+     else if (key == "Draws" && int.TryParse(val, out iv)) data.Draws = Math.Max(0, iv);
+     else if (key == "FastestRound" && float.TryParse(val, NumberStyles.Float, Inv, out fv)) data.FastestRoundSeconds = Math.Max(0f, fv);
+     else if (key == "LongestRound" && float.TryParse(val, NumberStyles.Float, Inv, out fv)) data.LongestRoundSeconds = Math.Max(0f, fv);
+     else if (key == "TotalSeconds" && float.TryParse(val, NumberStyles.Float, Inv, out fv)) data.TotalMatchSeconds = Math.Max(0f, fv);
      else if (key == "Scores") {
       if (val.Length > 0) {
        string[] pairs = val.Split(',');
@@ -636,7 +653,16 @@ namespace BoplDraft {
        if (sk == "team" && int.TryParse(sv, out iv)) bs.Team = Math.Max(0, iv);
        else if (sk == "rerolls" && int.TryParse(sv, out iv)) bs.Credits = Math.Max(0, iv);
        else if (sk == "losses" && int.TryParse(sv, out iv)) bs.Losses = Math.Max(0, iv);
-       else if (sk == "weapons" && sv.Length > 0) {
+       else if (sk == "kills" && int.TryParse(sv, out iv)) bs.Kills = Math.Max(0, iv);
+       else if (sk == "deaths" && int.TryParse(sv, out iv)) bs.Deaths = Math.Max(0, iv);
+       else if (sk == "stats" && sv.Length > 0) {
+        string[] st = sv.Split(',');
+        int v;
+        if (st.Length > 0 && int.TryParse(st[0].Trim(), out v)) bs.PerksPicked = Math.Max(0, v);
+        if (st.Length > 1 && int.TryParse(st[1].Trim(), out v)) bs.RerollsUsed = Math.Max(0, v);
+        if (st.Length > 2 && int.TryParse(st[2].Trim(), out v)) bs.SkipsUsed = Math.Max(0, v);
+        if (st.Length > 3 && int.TryParse(st[3].Trim(), out v)) bs.WeaponsPicked = Math.Max(0, v);
+       } else if (sk == "weapons" && sv.Length > 0) {
         string[] ws = sv.Split(',');
         for (int j = 0; j < ws.Length; j++) {
          string w = ws[j].Trim();
@@ -664,31 +690,36 @@ namespace BoplDraft {
    return data.Builds.Count > 0 ? data : null;
   }
 
+  // Saves ONLY the single most recent completed round in BoplDraft_Save_Latest.txt.
+  // Never overwrites the saved match with an empty Round 0 initial draft!
   public static void SaveRoundSnapshot(Engine match) {
-   if (match == null || String.IsNullOrEmpty(DraftConfig.LatestSavePath)) return;
+   if (match == null || match.Rounds < 1 || String.IsNullOrEmpty(DraftConfig.LatestSavePath)) return;
    try {
     string content = Serialize(match);
     File.WriteAllText(DraftConfig.LatestSavePath, content, Encoding.UTF8);
-    if (!String.IsNullOrEmpty(DraftConfig.SavesDirectory)) {
-     if (!Directory.Exists(DraftConfig.SavesDirectory)) Directory.CreateDirectory(DraftConfig.SavesDirectory);
-     string roundFile = Path.Combine(DraftConfig.SavesDirectory, "Round_" + match.Rounds.ToString("00") + ".txt");
-     File.WriteAllText(roundFile, content, Encoding.UTF8);
-    }
    } catch { }
+  }
+
+  public static bool HasLatestSave() {
+   return !String.IsNullOrEmpty(DraftConfig.LatestSavePath) && File.Exists(DraftConfig.LatestSavePath);
+  }
+
+  public static MatchSaveData LoadLatestSave() {
+   return LoadFromFile(DraftConfig.LatestSavePath);
+  }
+
+  public static string DescribeLatestSave() {
+   var d = LoadLatestSave();
+   if (d == null) return "No saved match found";
+   string sc = String.Join("-", d.Scores.OrderBy(x => x.Key).Select(x => x.Value.ToString()).ToArray());
+   int totalPerks = 0;
+   for (int i = 0; i < d.Builds.Count; i++) totalPerks += d.Builds[i].Levels.Count;
+   return "Round " + d.Round + "  |  " + d.Builds.Count + "P  |  Score " + (String.IsNullOrEmpty(sc) ? "0-0" : sc) + "  |  " + totalPerks + " perks";
   }
 
   public static List<string> ListSavedFiles() {
    var result = new List<string>();
-   if (!String.IsNullOrEmpty(DraftConfig.LatestSavePath) && File.Exists(DraftConfig.LatestSavePath)) {
-    result.Add(DraftConfig.LatestSavePath);
-   }
-   if (!String.IsNullOrEmpty(DraftConfig.SavesDirectory) && Directory.Exists(DraftConfig.SavesDirectory)) {
-    try {
-     var files = Directory.GetFiles(DraftConfig.SavesDirectory, "Round_*.txt")
-      .OrderByDescending(f => f, StringComparer.OrdinalIgnoreCase);
-     foreach (var f in files) result.Add(f);
-    } catch { }
-   }
+   if (HasLatestSave()) result.Add(DraftConfig.LatestSavePath);
    return result;
   }
 

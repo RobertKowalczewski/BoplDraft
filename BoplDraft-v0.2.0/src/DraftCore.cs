@@ -23,7 +23,8 @@ namespace BoplDraft {
   CommitReplace = 1,
   Reroll = 2,
   ReadyContinue = 3,
-  ForceStart = 4
+  ForceStart = 4,
+  SkipPick = 5
  }
 
  public enum DraftMsgType : byte {
@@ -52,6 +53,13 @@ namespace BoplDraft {
   public int Team;
   public int Credits;
   public int Losses;
+  // End-of-match recap stats
+  public int Kills;
+  public int Deaths;
+  public int PerksPicked;
+  public int RerollsUsed;
+  public int SkipsUsed;
+  public int WeaponsPicked;
   public List<string> Weapons = new List<string>();
   public Dictionary<string, int> Levels = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
   // Most-recently picked/upgraded perk IDs first (index 0 = newest)
@@ -141,6 +149,10 @@ namespace BoplDraft {
   public int Goal;
   public int Seed;
   public int Rounds;
+  public int Draws;
+  public float FastestRoundSeconds;
+  public float LongestRoundSeconds;
+  public float TotalMatchSeconds;
   public readonly Dictionary<int, int> Scores = new Dictionary<int, int>();
   readonly Random rng;
 
@@ -168,19 +180,28 @@ namespace BoplDraft {
    get { return Scores.Values.Any(s => s >= Goal); }
   }
 
+  public void RecordRoundDuration(float seconds) {
+   if (seconds <= 0.05f || float.IsNaN(seconds) || float.IsInfinity(seconds)) return;
+   TotalMatchSeconds += seconds;
+   if (FastestRoundSeconds <= 0.05f || seconds < FastestRoundSeconds) FastestRoundSeconds = seconds;
+   if (seconds > LongestRoundSeconds) LongestRoundSeconds = seconds;
+  }
+
   public void EndRound(int? winner) {
    Rounds++;
-   if (winner.HasValue) {
-    if (!Scores.ContainsKey(winner.Value)) Scores[winner.Value] = 0;
-    Scores[winner.Value]++;
-    int per = Math.Max(1, DraftConfig.Settings.LossesPerReroll);
-    int maxR = Math.Max(0, DraftConfig.Settings.MaxRerolls);
-    foreach (var b in Builds.Values) {
-     if (b.Team != winner.Value) {
-      b.Losses++;
-      if (b.Losses % per == 0 && b.Credits < maxR) {
-       b.Credits++;
-      }
+   if (!winner.HasValue) {
+    Draws++;
+    return;
+   }
+   if (!Scores.ContainsKey(winner.Value)) Scores[winner.Value] = 0;
+   Scores[winner.Value]++;
+   int per = Math.Max(1, DraftConfig.Settings.LossesPerReroll);
+   int maxR = Math.Max(0, DraftConfig.Settings.MaxRerolls);
+   foreach (var b in Builds.Values) {
+    if (b.Team != winner.Value) {
+     b.Losses++;
+     if (b.Losses % per == 0 && b.Credits < maxR) {
+      b.Credits++;
      }
     }
    }
@@ -189,7 +210,12 @@ namespace BoplDraft {
   public bool Reroll(Build b) {
    if (b == null || b.Credits < 1) return false;
    b.Credits--;
+   b.RerollsUsed++;
    return true;
+  }
+
+  public void Skip(Build b) {
+   if (b != null) b.SkipsUsed++;
   }
 
   public List<Card> Offer(Build b, bool initial, List<Card> previous = null) {
@@ -378,6 +404,7 @@ namespace BoplDraft {
     var p = Catalog.Perk(c.Id);
     if (p == null || !b.Eligible(p)) return false;
     b.Levels[p.Id] = b.Level(p.Id) + 1;
+    b.PerksPicked++;
     b.RecordPerkPicked(p.Id);
     b.TrimWeaponSlots();
     return true;
@@ -387,10 +414,12 @@ namespace BoplDraft {
    if (maxSlots <= 0) return false;
    if (b.Weapons.Count < maxSlots) {
     b.Weapons.Add(c.Id);
+    b.WeaponsPicked++;
     return true;
    }
    if (replace < 0 || replace >= b.Weapons.Count) return false;
    b.Weapons[replace] = c.Id;
+   b.WeaponsPicked++;
    return true;
   }
 
@@ -398,6 +427,10 @@ namespace BoplDraft {
    if (snap == null) return;
    Rounds = snap.Rounds;
    Goal = Math.Max(1, snap.Goal);
+   Draws = snap.Draws;
+   FastestRoundSeconds = snap.FastestRoundSeconds;
+   LongestRoundSeconds = snap.LongestRoundSeconds;
+   TotalMatchSeconds = snap.TotalMatchSeconds;
    Scores.Clear();
    foreach (var kv in snap.Scores) Scores[kv.Key] = kv.Value;
    Builds.Clear();
@@ -405,6 +438,12 @@ namespace BoplDraft {
     var b = new Build(bs.Id, bs.Team);
     b.Credits = bs.Credits;
     b.Losses = bs.Losses;
+    b.Kills = bs.Kills;
+    b.Deaths = bs.Deaths;
+    b.PerksPicked = bs.PerksPicked;
+    b.RerollsUsed = bs.RerollsUsed;
+    b.SkipsUsed = bs.SkipsUsed;
+    b.WeaponsPicked = bs.WeaponsPicked;
     foreach (var kv in bs.Levels) {
      if (!String.IsNullOrEmpty(kv.Key) && kv.Value > 0) b.Levels[kv.Key] = kv.Value;
     }
@@ -425,18 +464,62 @@ namespace BoplDraft {
   }
 
   public bool ApplySaveData(MatchSaveData save) {
-   if (save == null || save.Builds.Count == 0) return false;
+   if (save == null || save.Builds.Count == 0 || Builds.Count == 0) return false;
    Rounds = save.Round;
    Goal = Math.Max(1, save.Goal);
+   Draws = save.Draws;
+   FastestRoundSeconds = save.FastestRoundSeconds;
+   LongestRoundSeconds = save.LongestRoundSeconds;
+   TotalMatchSeconds = save.TotalMatchSeconds;
+
+   // Map saved builds onto current builds: exact ID match first, then fallback by sorted order
+   var remainingTargets = Builds.Keys.OrderBy(x => x).ToList();
+   var remainingSaved = new List<BuildSnapshot>();
+   var paired = new List<KeyValuePair<Build, BuildSnapshot>>();
+
+   foreach (var bs in save.Builds.OrderBy(x => x.Id)) {
+    Build exact;
+    if (Builds.TryGetValue(bs.Id, out exact) && remainingTargets.Contains(bs.Id)) {
+     paired.Add(new KeyValuePair<Build, BuildSnapshot>(exact, bs));
+     remainingTargets.Remove(bs.Id);
+    } else {
+     remainingSaved.Add(bs);
+    }
+   }
+   for (int i = 0; i < remainingTargets.Count && i < remainingSaved.Count; i++) {
+    paired.Add(new KeyValuePair<Build, BuildSnapshot>(Builds[remainingTargets[i]], remainingSaved[i]));
+   }
+   if (paired.Count == 0) return false;
+
+   // Map saved team scores onto current active teams cleanly
+   var teamScoreMap = new Dictionary<int, int>();
+   for (int i = 0; i < paired.Count; i++) {
+    var target = paired[i].Key;
+    var bs = paired[i].Value;
+    int savedScore;
+    if (save.Scores.TryGetValue(bs.Team, out savedScore) && !teamScoreMap.ContainsKey(target.Team)) {
+     teamScoreMap[target.Team] = Math.Max(0, savedScore);
+    }
+   }
    Scores.Clear();
-   foreach (var kv in save.Scores) Scores[kv.Key] = kv.Value;
-   // Map saved builds onto currently connected player IDs by ID match first, then order
-   var currentIds = Builds.Keys.OrderBy(x => x).ToList();
-   foreach (var bs in save.Builds) {
-    Build target;
-    if (!Builds.TryGetValue(bs.Id, out target)) continue;
+   foreach (var b in Builds.Values) {
+    int sc;
+    if (teamScoreMap.TryGetValue(b.Team, out sc)) Scores[b.Team] = sc;
+    else if (save.Scores.TryGetValue(b.Team, out sc)) Scores[b.Team] = Math.Max(0, sc);
+    else if (!Scores.ContainsKey(b.Team)) Scores[b.Team] = 0;
+   }
+
+   for (int i = 0; i < paired.Count; i++) {
+    var target = paired[i].Key;
+    var bs = paired[i].Value;
     target.Credits = Math.Min(DraftConfig.Settings.MaxRerolls, Math.Max(0, bs.Credits));
     target.Losses = Math.Max(0, bs.Losses);
+    target.Kills = Math.Max(0, bs.Kills);
+    target.Deaths = Math.Max(0, bs.Deaths);
+    target.PerksPicked = Math.Max(0, bs.PerksPicked);
+    target.RerollsUsed = Math.Max(0, bs.RerollsUsed);
+    target.SkipsUsed = Math.Max(0, bs.SkipsUsed);
+    target.WeaponsPicked = Math.Max(0, bs.WeaponsPicked);
     target.Levels.Clear();
     target.PerkOrder.Clear();
     foreach (var kv in bs.Levels) {
@@ -452,25 +535,27 @@ namespace BoplDraft {
     target.Weapons.Clear();
     int maxSlots = target.MaxWeaponSlots;
     foreach (var w in bs.Weapons) {
-     if (Weapons.Any(x => String.Equals(x.Id, w, StringComparison.OrdinalIgnoreCase)) && !target.Equipped(w) && target.Weapons.Count < maxSlots) {
-      target.Weapons.Add(w);
+     var def = Weapons.FirstOrDefault(x => String.Equals(x.Id, w, StringComparison.OrdinalIgnoreCase));
+     if (def != null && !target.Equipped(def.Id) && target.Weapons.Count < maxSlots) {
+      target.Weapons.Add(def.Id);
      }
     }
-    if (!Scores.ContainsKey(target.Team)) Scores[target.Team] = 0;
    }
-   return currentIds.Count > 0;
+   return true;
   }
  }
 
  public sealed class BuildSnapshot {
   public int Id, Team, Credits, Losses;
+  public int Kills, Deaths, PerksPicked, RerollsUsed, SkipsUsed, WeaponsPicked;
   public List<string> Weapons = new List<string>();
   public Dictionary<string, int> Levels = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
   public List<string> PerkOrder = new List<string>();
  }
 
  public sealed class DraftSnapshot {
-  public int MatchId, StateSeq, Seed, Goal, Rounds, TurnId;
+  public int MatchId, StateSeq, Seed, Goal, Rounds, TurnId, Draws;
+  public float FastestRoundSeconds, LongestRoundSeconds, TotalMatchSeconds;
   public DraftPhase Phase;
   public byte ReadyMask;
   public sbyte HoveredIndex = -1;
@@ -509,9 +594,17 @@ namespace BoplDraft {
     s.Seed = match.Seed;
     s.Goal = match.Goal;
     s.Rounds = match.Rounds;
+    s.Draws = match.Draws;
+    s.FastestRoundSeconds = match.FastestRoundSeconds;
+    s.LongestRoundSeconds = match.LongestRoundSeconds;
+    s.TotalMatchSeconds = match.TotalMatchSeconds;
     foreach (var kv in match.Scores) s.Scores[kv.Key] = kv.Value;
     foreach (var b in match.Builds.Values.OrderBy(x => x.Id)) {
-     var bs = new BuildSnapshot { Id = b.Id, Team = b.Team, Credits = b.Credits, Losses = b.Losses };
+     var bs = new BuildSnapshot {
+      Id = b.Id, Team = b.Team, Credits = b.Credits, Losses = b.Losses,
+      Kills = b.Kills, Deaths = b.Deaths, PerksPicked = b.PerksPicked,
+      RerollsUsed = b.RerollsUsed, SkipsUsed = b.SkipsUsed, WeaponsPicked = b.WeaponsPicked
+     };
      foreach (var w in b.Weapons) bs.Weapons.Add(w);
      var ordered = b.OrderedPerkIds();
      for (int oi = 0; oi < ordered.Count; oi++) {
@@ -553,11 +646,12 @@ namespace BoplDraft {
   public int MatchId, RoundNumber;
   public byte LevelIndex, FrameBufferSize;
   public uint SimSeed;
+  public bool IsRestart;
   public DraftSnapshot Snapshot;
  }
 
  public static class DraftProtocol {
-  public const byte Version = 2;
+  public const byte Version = 3;
   public const int HeaderSize = 8;
   public const int MaxPacketSize = 3800;
   public static readonly byte[] Magic = { (byte)'B', (byte)'D', (byte)'R', (byte)'F' };
@@ -659,6 +753,8 @@ namespace BoplDraft {
 
   public static void WriteSnapshot(BinaryWriter w, DraftSnapshot s, List<WeaponDef> weapons) {
    w.Write(s.MatchId); w.Write(s.StateSeq); w.Write(s.Seed); w.Write((byte)Math.Min(255, s.Goal)); w.Write((ushort)s.Rounds);
+   w.Write((ushort)Math.Max(0, s.Draws));
+   w.Write(s.FastestRoundSeconds); w.Write(s.LongestRoundSeconds); w.Write(s.TotalMatchSeconds);
    w.Write((byte)s.Phase); w.Write((sbyte)s.TurnId); w.Write(s.ReadyMask);
    w.Write(s.HoveredIndex); w.Write(s.PickedIndex); w.Write(s.RevealWasInitial);
    WriteStr(w, s.RoundMessage);
@@ -674,6 +770,9 @@ namespace BoplDraft {
    w.Write((byte)s.Builds.Count);
    foreach (var b in s.Builds.OrderBy(x => x.Id)) {
     w.Write((byte)b.Id); w.Write((byte)b.Team); w.Write((ushort)b.Credits); w.Write((ushort)b.Losses);
+    w.Write((ushort)Math.Max(0, b.Kills)); w.Write((ushort)Math.Max(0, b.Deaths));
+    w.Write((ushort)Math.Max(0, b.PerksPicked)); w.Write((ushort)Math.Max(0, b.RerollsUsed));
+    w.Write((ushort)Math.Max(0, b.SkipsUsed)); w.Write((ushort)Math.Max(0, b.WeaponsPicked));
     w.Write((byte)b.Weapons.Count);
     foreach (var wep in b.Weapons) WriteWeaponRef(w, wep, weapons);
     // Serialize perks in recency order (most recent first!) so online clients & spectators see identical recency sorting
@@ -699,6 +798,8 @@ namespace BoplDraft {
   public static DraftSnapshot ReadSnapshot(BinaryReader r, List<WeaponDef> weapons) {
    var s = new DraftSnapshot();
    s.MatchId = r.ReadInt32(); s.StateSeq = r.ReadInt32(); s.Seed = r.ReadInt32(); s.Goal = r.ReadByte(); s.Rounds = r.ReadUInt16();
+   s.Draws = r.ReadUInt16();
+   s.FastestRoundSeconds = r.ReadSingle(); s.LongestRoundSeconds = r.ReadSingle(); s.TotalMatchSeconds = r.ReadSingle();
    s.Phase = (DraftPhase)r.ReadByte(); s.TurnId = r.ReadSByte(); s.ReadyMask = r.ReadByte();
    s.HoveredIndex = r.ReadSByte(); s.PickedIndex = r.ReadSByte(); s.RevealWasInitial = r.ReadBoolean();
    s.RoundMessage = ReadStr(r);
@@ -708,6 +809,9 @@ namespace BoplDraft {
    int bc = r.ReadByte();
    for (int i = 0; i < bc; i++) {
     var b = new BuildSnapshot(); b.Id = r.ReadByte(); b.Team = r.ReadByte(); b.Credits = r.ReadUInt16(); b.Losses = r.ReadUInt16();
+    b.Kills = r.ReadUInt16(); b.Deaths = r.ReadUInt16();
+    b.PerksPicked = r.ReadUInt16(); b.RerollsUsed = r.ReadUInt16();
+    b.SkipsUsed = r.ReadUInt16(); b.WeaponsPicked = r.ReadUInt16();
     int wc = r.ReadByte(); for (int j = 0; j < wc; j++) b.Weapons.Add(ReadWeaponRef(r, weapons));
     int lc = r.ReadUInt16();
     for (int j = 0; j < lc; j++) {
@@ -762,6 +866,7 @@ namespace BoplDraft {
   public static byte[] EncodeStartRound(StartRoundPacket p, List<WeaponDef> weapons) {
    using (var ms = new MemoryStream()) using (var w = new BinaryWriter(ms)) {
     w.Write(p.MatchId); w.Write((ushort)p.RoundNumber); w.Write(p.LevelIndex); w.Write(p.FrameBufferSize); w.Write(p.SimSeed);
+    w.Write(p.IsRestart);
     WriteSnapshot(w, p.Snapshot, weapons);
     return ms.ToArray();
    }
@@ -771,6 +876,7 @@ namespace BoplDraft {
    using (var ms = new MemoryStream(data)) using (var r = new BinaryReader(ms)) {
     var p = new StartRoundPacket();
     p.MatchId = r.ReadInt32(); p.RoundNumber = r.ReadUInt16(); p.LevelIndex = r.ReadByte(); p.FrameBufferSize = r.ReadByte(); p.SimSeed = r.ReadUInt32();
+    p.IsRestart = r.ReadBoolean();
     p.Snapshot = ReadSnapshot(r, weapons);
     return p;
    }
