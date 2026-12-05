@@ -37,6 +37,11 @@ namespace BoplDraft {
   Vector2 sandboxPerkScroll;
   int sandboxPlayerId = 1;
   string sandboxFilter = "EQUIPPED";
+  readonly Dictionary<int, Build> stagedOnlineBuilds = new Dictionary<int, Build>();
+  int lastSandboxSyncSeq = -1;
+  int lastSandboxMatchId;
+  string sandboxNotice = "";
+  float sandboxNoticeUntil;
 
   GUIStyle title, subtitle, label, small, center, body, button, selected;
   Texture2D white, backdrop, roundedTexture, pillTexture, tinyPillTexture;
@@ -110,17 +115,22 @@ namespace BoplDraft {
      if (!inspector) { confirmRestartRound = false; confirmLoadSave = false; }
      if (inspector) { sandboxEditor = false; RefreshSaveInfo(); }
     }
-    if (f9 && Plugin.Active && Plugin.SandboxMode && !Plugin.Online && Plugin.Match != null) {
-     sandboxEditor = !sandboxEditor;
-     if (sandboxEditor) { inspector = false; confirmRestartRound = false; confirmLoadSave = false; EnsureValidSandboxPlayer(); }
+    if (f9 && Plugin.Active && Plugin.SandboxMode && Plugin.Match != null && (Plugin.State == DraftPhase.Fighting || Plugin.State == DraftPhase.Ready)) {
+     if (sandboxEditor) sandboxEditor = false;
+     else OpenSandboxEditor();
     }
     if (GameSession.inMenus && !lastInMenus) RefreshSaveInfo();
     lastInMenus = GameSession.inMenus;
-    if (!Plugin.Active) { inspector = false; sandboxEditor = false; confirmRestartRound = false; confirmLoadSave = false; return; }
+    if (!Plugin.Active) { inspector = false; sandboxEditor = false; confirmRestartRound = false; confirmLoadSave = false; stagedOnlineBuilds.Clear(); return; }
+    if (Plugin.Online && (DraftNet.CurrentMatchId != lastSandboxMatchId || DraftNet.CurrentStateSeq != lastSandboxSyncSeq)) {
+     lastSandboxMatchId = DraftNet.CurrentMatchId;
+     lastSandboxSyncSeq = DraftNet.CurrentStateSeq;
+     stagedOnlineBuilds.Clear();
+    }
     if (Plugin.State != lastPhase && (Plugin.State == DraftPhase.Initial || Plugin.State == DraftPhase.Ready)) RefreshSaveInfo();
     if (!Plugin.Modal) return;
     settings = false;
-    sandboxEditor = false;
+    if (!Plugin.SandboxMode || Plugin.State != DraftPhase.Ready) sandboxEditor = false;
     if (Plugin.State != DraftPhase.Fighting) { confirmRestartRound = false; confirmLoadSave = false; }
     if (Plugin.State == DraftPhase.Syncing || Plugin.State == DraftPhase.SettlingWait || Plugin.State == DraftPhase.Reveal) return;
     if ((Plugin.State == DraftPhase.Initial || Plugin.State == DraftPhase.Draft) && !DraftNet.CanLocalAct) return;
@@ -131,7 +141,7 @@ namespace BoplDraft {
      lastTurn = id; lastPhase = Plugin.State; lastReplacement = Plugin.Replacement;
      if (Plugin.State == DraftPhase.Initial || Plugin.State == DraftPhase.Ready) RefreshSaveInfo();
     }
-    if (inspector) return;
+    if (inspector || sandboxEditor) return;
     int count = NavigationCount();
     if (count <= 0) return;
     int delta = 0; bool choose = false, reroll = false, skip = false, back = false;
@@ -176,10 +186,57 @@ namespace BoplDraft {
    }
   }
 
+  void OpenSandboxEditor() {
+   sandboxEditor = true;
+   inspector = false;
+   confirmRestartRound = false;
+   confirmLoadSave = false;
+   EnsureValidSandboxPlayer();
+   if (Plugin.Online && Plugin.Match != null) {
+    GetOrCreateStagedBuild(sandboxPlayerId);
+   }
+  }
+
   void EnsureValidSandboxPlayer() {
    if (Plugin.Match == null || Plugin.Match.Builds.Count == 0) return;
+   if (Plugin.Online && !DraftNet.IsHost) {
+    if (Plugin.Match.Builds.ContainsKey(DraftNet.LocalPlayerId)) {
+     sandboxPlayerId = DraftNet.LocalPlayerId;
+     return;
+    }
+   }
    if (!Plugin.Match.Builds.ContainsKey(sandboxPlayerId)) {
-    sandboxPlayerId = Plugin.Match.Builds.Keys.OrderBy(x => x).First();
+    if (Plugin.Online && Plugin.Match.Builds.ContainsKey(DraftNet.LocalPlayerId)) sandboxPlayerId = DraftNet.LocalPlayerId;
+    else sandboxPlayerId = Plugin.Match.Builds.Keys.OrderBy(x => x).First();
+   }
+  }
+
+  Build GetOrCreateStagedBuild(int pid) {
+   if (Plugin.Match == null) return null;
+   Build live;
+   if (!Plugin.Match.Builds.TryGetValue(pid, out live)) return null;
+   if (!Plugin.Online) return live;
+   Build staged;
+   if (stagedOnlineBuilds.TryGetValue(pid, out staged) && staged != null) return staged;
+   staged = new Build(live.Id, live.Team);
+   BuildSnapshot pendingSnap;
+   if (DraftNet.IsHost && DraftNet.StagedSandboxBuilds.TryGetValue(pid, out pendingSnap) && pendingSnap != null) {
+    for (int i = 0; i < pendingSnap.Weapons.Count; i++) staged.Weapons.Add(pendingSnap.Weapons[i]);
+    foreach (var kv in pendingSnap.Levels) staged.Levels[kv.Key] = kv.Value;
+    for (int i = 0; i < pendingSnap.PerkOrder.Count; i++) staged.PerkOrder.Add(pendingSnap.PerkOrder[i]);
+   } else {
+    for (int i = 0; i < live.Weapons.Count; i++) staged.Weapons.Add(live.Weapons[i]);
+    foreach (var kv in live.Levels) staged.Levels[kv.Key] = kv.Value;
+    for (int i = 0; i < live.PerkOrder.Count; i++) staged.PerkOrder.Add(live.PerkOrder[i]);
+   }
+   stagedOnlineBuilds[pid] = staged;
+   return staged;
+  }
+
+  void PushAllStagedBuildsToHost() {
+   if (!Plugin.Online || !DraftNet.IsHost || Plugin.Match == null) return;
+   foreach (var kv in stagedOnlineBuilds) {
+    DraftNet.SubmitOnlineSandboxBuild(BuildSnapshot.FromBuild(kv.Value));
    }
   }
 
@@ -517,16 +574,17 @@ namespace BoplDraft {
      if (Event.current != null && Event.current.type == EventType.KeyDown && Event.current.keyCode == KeyCode.F8) { ToggleSettings("IMGUI F8"); Event.current.Use(); }
      if (Plugin.Modal) {
       bool prevEnabled = GUI.enabled;
-      if (inspector) GUI.enabled = false;
+      if (inspector || sandboxEditor) GUI.enabled = false;
       Modal();
       GUI.enabled = prevEnabled;
-      if (inspector && Plugin.Match != null) Inspect();
+      if (sandboxEditor && Plugin.SandboxMode && Plugin.Match != null) SandboxEditor();
+      else if (inspector && Plugin.Match != null) Inspect();
       MarkRendered();
       return;
      }
      // Zero buttons or HUD clutter while a round is actively playing; TAB = Builds/Scores, F9 = Sandbox Editor!
      if (Plugin.Active && Plugin.Match != null) {
-      if (sandboxEditor && Plugin.SandboxMode && !Plugin.Online) SandboxEditor();
+      if (sandboxEditor && Plugin.SandboxMode) SandboxEditor();
       else if (inspector) Inspect();
       MarkRendered();
       return;
@@ -549,10 +607,14 @@ namespace BoplDraft {
   void OnlineLobbyBadge() {
    int modded = DraftNet.ModdedCountInLobby(), total = DraftNet.TotalLobbyCount();
    bool ready = DraftNet.OnlineDraftReadyForLobby();
+   bool hostSandbox = DraftNet.HostSandboxMode;
    bool hostOn = DraftNet.HostDraftEnabled;
-   Color accent = ready ? Mint : (!hostOn ? Muted : (total <= 1 ? Gold : Coral));
+   Color accent = hostSandbox ? (ready ? Gold : Coral) : (ready ? Mint : (!hostOn ? Muted : (total <= 1 ? Gold : Coral)));
    string text;
-   if (total <= 1) text = hostOn ? "ONLINE DRAFT: WAITING FOR FRIENDS" : "ONLINE DRAFT: OFF";
+   if (hostSandbox) {
+    if (ready) text = "ONLINE SANDBOX READY  (" + modded + "/" + total + ")  ·  F9 IN-GAME";
+    else text = "ONLINE SANDBOX: " + modded + "/" + total + " MODDED  (CHECK MOD)";
+   } else if (total <= 1) text = hostOn ? "ONLINE DRAFT: WAITING FOR FRIENDS" : "ONLINE DRAFT: OFF";
    else if (!hostOn) text = "ONLINE DRAFT: OFF (HOST)";
    else if (ready) text = "ONLINE DRAFT READY  (" + modded + "/" + total + ")  ·  FIRST TO " + DraftNet.HostDraftGoal;
    else text = "ONLINE: " + modded + "/" + total + " MODDED  (VERSION/MOD CHECK)";
@@ -564,28 +626,29 @@ namespace BoplDraft {
   void SettingsPanel() {
    bool onlineLobby = DraftNet.IsOnlineSession && GameSession.inMenus;
    bool isHost = !DraftNet.IsOnlineSession || DraftNet.IsHost;
-   Rect p = new Rect(796, 62, 464, onlineLobby ? 530 : 542);
+   Rect p = new Rect(796, 62, 464, onlineLobby ? 574 : 542);
    RoundBox(p, Alpha(Ink, 0.96f), Mint, 2f);
    TextAt(new Rect(818, 74, 420, 40), "DRAFT SETTINGS", title);
    TextAt(new Rect(818, 115, 420, 24), DraftNet.IsOnlineSession ? (isHost ? "ONLINE LOBBY HOST / synced to peers" : "ONLINE LOBBY CLIENT / controlled by host") : "LOCAL & PRIVATE ONLINE MODE", subtitle);
    bool editable = !Plugin.Active && isHost;
    bool enabled = DraftNet.IsOnlineSession && !isHost ? DraftNet.HostDraftEnabled : Plugin.Enabled.Value;
+   bool sandboxOn = DraftNet.IsOnlineSession && !isHost ? DraftNet.HostSandboxMode : Plugin.SandboxMode;
    int goal = DraftNet.IsOnlineSession && !isHost ? DraftNet.HostDraftGoal : Mathf.Clamp(Plugin.Goal.Value, 1, 30);
 
-   if (Action(new Rect(818, 150, 420, 38), enabled ? "Draft mode: ON" : "Draft mode: OFF", enabled, editable)) {
+   if (Action(new Rect(818, 150, 420, 38), enabled ? "Draft mode: ON" : "Draft mode: OFF", enabled && !sandboxOn, editable)) {
     Plugin.Enabled.Value = !Plugin.Enabled.Value;
     if (Plugin.Enabled.Value) Plugin.SandboxMode = false;
     DraftNet.NotifyConfigChanged();
    }
 
-   if (!onlineLobby) {
-    if (Action(new Rect(818, 196, 420, 38), Plugin.SandboxMode ? "Sandbox Mode (1-4P): ON  [F9 in arena]" : "Sandbox Mode (1-4P): OFF", Plugin.SandboxMode, editable, Gold)) {
-     Plugin.SandboxMode = !Plugin.SandboxMode;
-     if (Plugin.SandboxMode) Plugin.PendingSaveLoad = false;
-    }
+   string sbLabel = sandboxOn ? "Sandbox Mode (1-4P): ON  [F9 in arena]" : "Sandbox Mode (1-4P): OFF";
+   if (Action(new Rect(818, 196, 420, 38), sbLabel, sandboxOn, editable, Gold)) {
+    Plugin.SandboxMode = !Plugin.SandboxMode;
+    if (Plugin.SandboxMode) Plugin.PendingSaveLoad = false;
+    DraftNet.NotifyConfigChanged();
    }
 
-   float yOff = onlineLobby ? 198f : 244f;
+   float yOff = 244f;
    TextAt(new Rect(818, yOff + 2, 280, 34), "First to " + goal + " wins", label);
    if (Action(new Rect(1110, yOff, 56, 36), "-", false, editable && goal > 1)) { Plugin.Goal.Value = Math.Max(1, Plugin.Goal.Value - 1); DraftNet.NotifyConfigChanged(); }
    if (Action(new Rect(1182, yOff, 56, 36), "+", false, editable && goal < 30)) { Plugin.Goal.Value = Math.Min(30, Plugin.Goal.Value + 1); DraftNet.NotifyConfigChanged(); }
@@ -603,7 +666,7 @@ namespace BoplDraft {
    RoundBox(new Rect(818, sy, 420, 96), Alpha(Panel, 0.9f), cachedHasSave ? Alpha(Gold, 0.65f) : Alpha(Muted, 0.25f), 1.5f);
    TextAt(new Rect(832, sy + 8, 392, 20), "LATEST SAVED MATCH", Text(12, Gold, TextAnchor.MiddleLeft, true));
    TextAt(new Rect(832, sy + 28, 392, 20), cachedSaveSummary, Text(13, cachedHasSave ? White : Muted, TextAnchor.MiddleLeft));
-   bool canToggleLoad = cachedHasSave && isHost && !Plugin.SandboxMode;
+   bool canToggleLoad = cachedHasSave && isHost && !sandboxOn;
    string loadBtnText = Plugin.PendingSaveLoad ? "WILL LOAD SAVE ON MATCH START: ON" : "LOAD LATEST SAVE ON MATCH START";
    if (Action(new Rect(832, sy + 52, 392, 34), loadBtnText, Plugin.PendingSaveLoad, canToggleLoad, Gold)) {
     Plugin.PendingSaveLoad = !Plugin.PendingSaveLoad;
@@ -613,11 +676,13 @@ namespace BoplDraft {
    if (onlineLobby) {
     int modded = DraftNet.ModdedCountInLobby(), total = DraftNet.TotalLobbyCount();
     var missing = DraftNet.MissingModNames();
-    string peerLine = missing.Count == 0 ? (total <= 1 ? "Invite friends to your private lobby." : "All " + modded + "/" + total + " lobby players have Bopl Draft!") : ("Missing / outdated mod: " + String.Join(", ", missing.ToArray()));
-    TextAt(new Rect(818, fy, 420, 42), peerLine, Text(14, missing.Count == 0 && total > 1 ? Mint : Gold, TextAnchor.MiddleLeft, true));
+    string peerLine = missing.Count == 0
+     ? (sandboxOn ? "Online Sandbox active! Everyone can press F9 to customize builds." : (total <= 1 ? "Invite friends to your private lobby." : "All " + modded + "/" + total + " lobby players have Bopl Draft!"))
+     : ("Missing / outdated mod: " + String.Join(", ", missing.ToArray()));
+    TextAt(new Rect(818, fy, 420, 42), peerLine, Text(14, missing.Count == 0 && (total > 1 || sandboxOn) ? Mint : Gold, TextAnchor.MiddleLeft, true));
     TextAt(new Rect(818, fy + 44, 420, 44), Plugin.Status, small);
    } else {
-    TextAt(new Rect(818, fy, 420, 48), Plugin.SandboxMode ? "Start with 1-4 players! Press F9 or TAB in-arena to pick any weapons & perks." : Plugin.Status, small);
+    TextAt(new Rect(818, fy, 420, 48), sandboxOn ? "Start with 1-4 players! Press F9 or TAB in-arena to pick any weapons & perks." : Plugin.Status, small);
    }
   }
 
@@ -857,15 +922,33 @@ namespace BoplDraft {
   }
 
   void Summary() {
-   TextAt(new Rect(36, 102, 700, 46), "READY FOR ROUND " + (Plugin.Match.Rounds + 1), title);
-   bool canLoad = (!Plugin.Online || DraftNet.IsHost) && cachedHasSave && cachedSaveRound >= 1;
-   if (Action(new Rect(canLoad ? 756 : 1036, 106, 208, 38), inspector ? "CLOSE BUILDS / TAB" : "BUILDS / TAB", false, true)) {
-    inspector = !inspector;
-   }
-   if (canLoad) {
-    if (Action(new Rect(976, 106, 268, 38), "LOAD LATEST SAVE (R" + cachedSaveRound + ")", false, true, Gold)) {
-     var data = MatchSaveManager.LoadLatestSave();
-     if (data != null) QueueUI(() => DraftNet.HostApplyLoadedSave(data));
+   string readyTitle = Plugin.SandboxMode ? "ONLINE SANDBOX  ·  CUSTOMIZE BUILDS" : ("READY FOR ROUND " + (Plugin.Match.Rounds + 1));
+   TextAt(new Rect(36, 102, 620, 46), readyTitle, title);
+   if (Plugin.SandboxMode) {
+    float rx = 1244f;
+    if (Action(new Rect(rx - 184f, 106, 184, 38), inspector ? "CLOSE BUILDS / TAB" : "BUILDS / TAB", false, true)) {
+     inspector = !inspector;
+    }
+    rx -= 194f;
+    if (!Plugin.Online || DraftNet.IsHost) {
+     if (Action(new Rect(rx - 186f, 106, 186, 38), Plugin.SandboxNoCooldowns ? "NO COOLDOWNS: ON" : "NO COOLDOWNS: OFF", Plugin.SandboxNoCooldowns, true, Mint)) {
+      DraftNet.HostToggleSandboxNoCooldowns(!Plugin.SandboxNoCooldowns);
+     }
+     rx -= 196f;
+    }
+    if (Action(new Rect(rx - 196f, 106, 196, 38), "EDIT BUILD  (F9)", true, true, Gold)) {
+     OpenSandboxEditor();
+    }
+   } else {
+    bool canLoad = (!Plugin.Online || DraftNet.IsHost) && cachedHasSave && cachedSaveRound >= 1;
+    if (Action(new Rect(canLoad ? 756 : 1036, 106, 208, 38), inspector ? "CLOSE BUILDS / TAB" : "BUILDS / TAB", false, true)) {
+     inspector = !inspector;
+    }
+    if (canLoad) {
+     if (Action(new Rect(976, 106, 268, 38), "LOAD LATEST SAVE (R" + cachedSaveRound + ")", false, true, Gold)) {
+      var data = MatchSaveManager.LoadLatestSave();
+      if (data != null) QueueUI(() => DraftNet.HostApplyLoadedSave(data));
+     }
     }
    }
 
@@ -913,7 +996,11 @@ namespace BoplDraft {
      string clientLabel = localReady ? "WAITING FOR PLAYERS (" + rCount + "/" + total + ")" : "READY FOR ROUND " + (Plugin.Match.Rounds + 1) + " (" + rCount + "/" + total + ")";
      if (Action(new Rect(36, 555, 1208, 60), clientLabel, !localReady, !localReady)) QueueUI(() => Plugin.Continue(false));
     }
-    TextAt(new Rect(40, 632, 1190, 52), "Most recent round auto-saves to BepInEx/config/BoplDraft_Save_Latest.txt. Press TAB to inspect builds.", subtitle);
+    TextAt(new Rect(40, 632, 1190, 52),
+     Plugin.SandboxMode
+      ? "Press F9 to pick any weapons & perks before spawning (live synced!), then Ready Up or Host clicks START NOW."
+      : "Most recent round auto-saves to BepInEx/config/BoplDraft_Save_Latest.txt. Press TAB to inspect builds.",
+     subtitle);
    } else {
     if (Action(new Rect(36, 555, 1208, 60), "CONTINUE TO ROUND " + (Plugin.Match.Rounds + 1), true)) QueueUI(() => Activate(0));
     TextAt(new Rect(40, 632, 1190, 52), "Most recent round auto-saves to BepInEx/config/BoplDraft_Save_Latest.txt. Press TAB anytime to inspect builds.", subtitle);
@@ -1118,7 +1205,7 @@ namespace BoplDraft {
    RoundBox(outer, Alpha(Ink, 0.96f), Mint, 2f);
 
    string headerTitle = Plugin.SandboxMode
-    ? "SANDBOX MODE"
+    ? (Plugin.Online ? "ONLINE SANDBOX MODE" : "SANDBOX MODE")
     : ((Plugin.Online ? "ONLINE DRAFT" : "BOPL DRAFT") + "  ·  ROUND " + (Plugin.Match.Rounds + 1));
    TextAt(new Rect(56, 36, 360, 30), headerTitle, Text(22, White, TextAnchor.MiddleLeft, true));
    TextAt(new Rect(56, 66, 380, 20), Plugin.SandboxMode ? "PRESS F9 TO EDIT WEAPONS & PERKS  |  TAB TO CLOSE" : ("FIRST TO " + Plugin.Match.Goal + " WINS  |  PERKS SORTED NEWEST FIRST"), Text(12, Muted, TextAnchor.MiddleLeft, true));
@@ -1131,27 +1218,43 @@ namespace BoplDraft {
    TextAt(new Rect(rightEdge - 116f, 44, 116, 34), "TAB TO CLOSE", Text(11, Muted, TextAnchor.MiddleCenter, true));
    rightEdge -= 126f;
 
-   if (Plugin.SandboxMode && !Plugin.Online) {
-    if (Action(new Rect(rightEdge - 166f, 42, 166, 38), "EDIT BUILD  (F9)", true, true, Gold)) {
-     inspector = false;
-     confirmRestartRound = false;
-     sandboxEditor = true;
-     EnsureValidSandboxPlayer();
+   if (Plugin.SandboxMode) {
+    if (Action(new Rect(rightEdge - 158f, 42, 158, 38), "EDIT BUILD  (F9)", true, true, Gold)) {
+     OpenSandboxEditor();
     }
-    rightEdge -= 176f;
-    if (Action(new Rect(rightEdge - 156f, 42, 156, 38), Plugin.SandboxNoCooldowns ? "COOLDOWNS: OFF" : "COOLDOWNS: ON", Plugin.SandboxNoCooldowns, true, Mint)) {
-     Plugin.SandboxNoCooldowns = !Plugin.SandboxNoCooldowns;
-     if (Plugin.SandboxNoCooldowns) {
-      foreach (var pid in Plugin.Match.Builds.Keys) PerkRuntime.ResetAllCooldownsForPlayer(pid);
+    rightEdge -= 168f;
+    if (!Plugin.Online || DraftNet.IsHost) {
+     bool cdOffShown = Plugin.Online ? DraftNet.StagedSandboxNoCooldowns : Plugin.SandboxNoCooldowns;
+     bool cdPending = Plugin.Online && Plugin.State == DraftPhase.Fighting && DraftNet.StagedSandboxNoCooldowns != Plugin.SandboxNoCooldowns;
+     string cdLabel = (cdOffShown ? "COOLDOWNS: OFF" : "COOLDOWNS: ON") + (cdPending ? "*" : "");
+     if (Action(new Rect(rightEdge - 156f, 42, 156, 38), cdLabel, cdOffShown, true, Mint)) {
+      if (Plugin.Online) {
+       DraftNet.HostToggleSandboxNoCooldowns(!DraftNet.StagedSandboxNoCooldowns);
+      } else {
+       Plugin.SandboxNoCooldowns = !Plugin.SandboxNoCooldowns;
+       if (Plugin.SandboxNoCooldowns) {
+        foreach (var pid in Plugin.Match.Builds.Keys) PerkRuntime.ResetAllCooldownsForPlayer(pid);
+       }
+      }
+     }
+     rightEdge -= 166f;
+     if (Action(new Rect(rightEdge - 122f, 42, 122, 38), "NEXT ARENA", false, true, Mint)) {
+      inspector = false;
+      confirmRestartRound = false;
+      QueueUI(() => Plugin.RestartCurrentRound(true));
+     }
+     rightEdge -= 132f;
+     if (Plugin.Online && Plugin.State == DraftPhase.Fighting && DraftNet.HasPendingSandboxChanges) {
+      int pCount = DraftNet.PendingSandboxBuildCount;
+      string applyText = pCount > 0 ? ("APPLY & RESTART (" + pCount + ")") : "APPLY & RESTART";
+      if (Action(new Rect(rightEdge - 178f, 42, 178, 38), applyText, true, true, Mint)) {
+       inspector = false;
+       confirmRestartRound = false;
+       QueueUI(() => DraftNet.HostSandboxApplyAndRestart(false));
+      }
+      rightEdge -= 188f;
      }
     }
-    rightEdge -= 166f;
-    if (Action(new Rect(rightEdge - 122f, 42, 122, 38), "NEXT ARENA", false, true, Mint)) {
-     inspector = false;
-     confirmRestartRound = false;
-     QueueUI(() => Plugin.RestartCurrentRound(true));
-    }
-    rightEdge -= 132f;
    }
 
    if (canRestart) {
@@ -1301,36 +1404,69 @@ namespace BoplDraft {
   // ==================== SANDBOX BUILD EDITOR (F9) ====================
   void SandboxEditor() {
    EnsureValidSandboxPlayer();
-   Build b;
-   if (Plugin.Match == null || !Plugin.Match.Builds.TryGetValue(sandboxPlayerId, out b)) return;
+   if (Plugin.Match == null) return;
+   Build b = GetOrCreateStagedBuild(sandboxPlayerId);
+   if (b == null) return;
+   bool isOnline = Plugin.Online;
+   bool isHost = !isOnline || DraftNet.IsHost;
+   bool isPreRound = Plugin.State == DraftPhase.Ready;
 
    Fill(new Rect(0, 0, 1280, 720), Alpha(Color.black, 0.68f));
    Rect outer = new Rect(28, 20, 1224, 680);
    RoundBox(outer, Alpha(Ink, 0.97f), Gold, 2f);
 
    // Header
-   TextAt(new Rect(48, 30, 350, 32), "SANDBOX BUILD EDITOR", Text(23, Gold, TextAnchor.MiddleLeft, true));
-   TextAt(new Rect(48, 62, 420, 18), "Pick any weapons & perks freely, then click APPLY & RESTART", Text(12, Muted, TextAnchor.MiddleLeft));
+   TextAt(new Rect(48, 30, 380, 32), isOnline ? "ONLINE SANDBOX EDITOR" : "SANDBOX BUILD EDITOR", Text(23, Gold, TextAnchor.MiddleLeft, true));
+   string subHint;
+   if (!String.IsNullOrEmpty(sandboxNotice) && Time.realtimeSinceStartup < sandboxNoticeUntil) {
+    subHint = sandboxNotice;
+   } else if (!isOnline) {
+    subHint = "Pick any weapons & perks freely, then click APPLY & RESTART";
+   } else if (isHost) {
+    subHint = isPreRound ? "Edit any player, then click APPLY BUILD or START ARENA" : "Edits are staged safely — click APPLY & RESTART to sync all peers";
+   } else {
+    subHint = isPreRound ? "Customize your build, then click APPLY BUILD (live syncs to lobby)" : "Customize your build, then click SEND BUILD TO HOST (applies on restart)";
+   }
+   TextAt(new Rect(48, 62, 430, 18), subHint, Text(12, (!String.IsNullOrEmpty(sandboxNotice) && Time.realtimeSinceStartup < sandboxNoticeUntil) ? Mint : Muted, TextAnchor.MiddleLeft, !String.IsNullOrEmpty(sandboxNotice) && Time.realtimeSinceStartup < sandboxNoticeUntil));
 
-   // Player selector tabs (supports 1 to 4 local sandbox players!)
+   // Player selector tabs (Host & Local see all players; Online Clients edit only themselves!)
    var allBuilds = Plugin.Match.Builds.Values.OrderBy(x => x.Id).ToList();
    float px = 440f;
-   for (int i = 0; i < allBuilds.Count; i++) {
-    var pb = allBuilds[i];
-    bool sel = pb.Id == sandboxPlayerId;
+   if (isHost) {
+    for (int i = 0; i < allBuilds.Count; i++) {
+     var pb = allBuilds[i];
+     bool sel = pb.Id == sandboxPlayerId;
+     bool hasStaged = isOnline && DraftNet.StagedSandboxBuilds.ContainsKey(pb.Id);
+     Color tf, tb;
+     GetTeamColors(pb.Team, out tf, out tb);
+     Rect pr = new Rect(px + i * 124f, 36, 118, 40);
+     RoundBox(pr, sel ? Color.Lerp(tf, Ink, 0.2f) : Alpha(Panel, 0.85f), sel ? Gold : (hasStaged ? Mint : Alpha(tb, 0.55f)), sel ? 2f : 1.2f);
+     DrawBopl(new Rect(pr.x + 6, pr.y + 6, 28, 28), pb.Id);
+     string pTab = "PLAYER " + pb.Id + (hasStaged ? "*" : "");
+     ShadowTextAt(new Rect(pr.x + 38, pr.y, pr.width - 42, pr.height), pTab, 13, White, TextAnchor.MiddleLeft, true);
+     if (GUI.Button(pr, GUIContent.none, GUIStyle.none)) { sandboxPlayerId = pb.Id; sandboxPerkScroll = Vector2.zero; }
+    }
+   } else {
     Color tf, tb;
-    GetTeamColors(pb.Team, out tf, out tb);
-    Rect pr = new Rect(px + i * 124f, 36, 118, 40);
-    RoundBox(pr, sel ? Color.Lerp(tf, Ink, 0.2f) : Alpha(Panel, 0.85f), sel ? Gold : Alpha(tb, 0.55f), sel ? 2f : 1.2f);
-    DrawBopl(new Rect(pr.x + 6, pr.y + 6, 28, 28), pb.Id);
-    ShadowTextAt(new Rect(pr.x + 38, pr.y, pr.width - 42, pr.height), "PLAYER " + pb.Id, 13, White, TextAnchor.MiddleLeft, true);
-    if (GUI.Button(pr, GUIContent.none, GUIStyle.none)) { sandboxPlayerId = pb.Id; sandboxPerkScroll = Vector2.zero; }
+    GetTeamColors(b.Team, out tf, out tb);
+    Rect pr = new Rect(px, 36, 230, 40);
+    RoundBox(pr, Color.Lerp(tf, Ink, 0.2f), Gold, 2f);
+    DrawBopl(new Rect(pr.x + 8, pr.y + 6, 28, 28), b.Id);
+    ShadowTextAt(new Rect(pr.x + 42, pr.y, pr.width - 48, pr.height), DraftNet.PlayerLabel(b.Id), 13, White, TextAnchor.MiddleLeft, true);
    }
 
-   if (Action(new Rect(948, 38, 160, 36), Plugin.SandboxNoCooldowns ? "NO COOLDOWNS: ON" : "NO COOLDOWNS: OFF", Plugin.SandboxNoCooldowns, true, Mint)) {
-    Plugin.SandboxNoCooldowns = !Plugin.SandboxNoCooldowns;
-    if (Plugin.SandboxNoCooldowns && Plugin.Match != null) {
-     foreach (var pid in Plugin.Match.Builds.Keys) PerkRuntime.ResetAllCooldownsForPlayer(pid);
+   bool cdOffShown = isOnline ? (isHost ? DraftNet.StagedSandboxNoCooldowns : Plugin.SandboxNoCooldowns) : Plugin.SandboxNoCooldowns;
+   bool cdPending = isOnline && isHost && !isPreRound && DraftNet.StagedSandboxNoCooldowns != Plugin.SandboxNoCooldowns;
+   string cdBtnLabel = (cdOffShown ? "NO COOLDOWNS: ON" : "NO COOLDOWNS: OFF") + (cdPending ? "*" : (!isHost ? " (H)" : ""));
+   if (Action(new Rect(940, 38, 168, 36), cdBtnLabel, cdOffShown, isHost, Mint)) {
+    if (isOnline) {
+     DraftNet.HostToggleSandboxNoCooldowns(!DraftNet.StagedSandboxNoCooldowns);
+     if (!isPreRound) { sandboxNotice = "No Cooldowns staged — click APPLY & RESTART!"; sandboxNoticeUntil = Time.realtimeSinceStartup + 3.5f; }
+    } else {
+     Plugin.SandboxNoCooldowns = !Plugin.SandboxNoCooldowns;
+     if (Plugin.SandboxNoCooldowns && Plugin.Match != null) {
+      foreach (var pid in Plugin.Match.Builds.Keys) PerkRuntime.ResetAllCooldownsForPlayer(pid);
+     }
     }
    }
    if (Action(new Rect(1118, 38, 114, 36), "CLOSE  (F9)", false, true, Muted)) sandboxEditor = false;
@@ -1387,13 +1523,49 @@ namespace BoplDraft {
     b.Levels.Clear();
     b.PerkOrder.Clear();
    }
-   if (Action(new Rect(leftPane.x + 144, by, 126, 42), "NEXT ARENA", false, true, Gold)) {
-    sandboxEditor = false;
-    QueueUI(() => Plugin.RestartCurrentRound(true));
-   }
-   if (Action(new Rect(leftPane.x + 276, by, 178, 42), "APPLY & RESTART", true, true, Mint)) {
-    sandboxEditor = false;
-    QueueUI(() => Plugin.RestartCurrentRound(false));
+   if (!isOnline) {
+    if (Action(new Rect(leftPane.x + 144, by, 126, 42), "NEXT ARENA", false, true, Gold)) {
+     sandboxEditor = false;
+     QueueUI(() => Plugin.RestartCurrentRound(true));
+    }
+    if (Action(new Rect(leftPane.x + 276, by, 178, 42), "APPLY & RESTART", true, true, Mint)) {
+     sandboxEditor = false;
+     QueueUI(() => Plugin.RestartCurrentRound(false));
+    }
+   } else if (isHost) {
+    if (isPreRound) {
+     if (Action(new Rect(leftPane.x + 144, by, 146, 42), "APPLY BUILD", false, true, Gold)) {
+      PushAllStagedBuildsToHost();
+      sandboxNotice = "Build synced to all players!";
+      sandboxNoticeUntil = Time.realtimeSinceStartup + 3f;
+     }
+     if (Action(new Rect(leftPane.x + 296, by, 158, 42), "START ARENA", true, true, Mint)) {
+      PushAllStagedBuildsToHost();
+      sandboxEditor = false;
+      QueueUI(() => Plugin.Continue(true));
+     }
+    } else {
+     if (Action(new Rect(leftPane.x + 144, by, 126, 42), "NEXT ARENA", false, true, Gold)) {
+      PushAllStagedBuildsToHost();
+      sandboxEditor = false;
+      QueueUI(() => DraftNet.HostSandboxApplyAndRestart(true));
+     }
+     int pendingOthers = DraftNet.PendingSandboxBuildCount;
+     string applyBtn = pendingOthers > 0 ? ("APPLY & RESTART (" + pendingOthers + ")") : "APPLY & RESTART";
+     if (Action(new Rect(leftPane.x + 276, by, 178, 42), applyBtn, true, true, Mint)) {
+      PushAllStagedBuildsToHost();
+      sandboxEditor = false;
+      QueueUI(() => DraftNet.HostSandboxApplyAndRestart(false));
+     }
+    }
+   } else {
+    string sendLabel = isPreRound ? "APPLY BUILD  (LIVE SYNC)" : "SEND BUILD TO HOST";
+    if (Action(new Rect(leftPane.x + 144, by, 310, 42), sendLabel, true, true, Mint)) {
+     DraftNet.SubmitOnlineSandboxBuild(BuildSnapshot.FromBuild(b));
+     sandboxNotice = isPreRound ? "Build applied & synced!" : "Build sent! Applies on Host restart or next round.";
+     sandboxNoticeUntil = Time.realtimeSinceStartup + 4f;
+     if (isPreRound) sandboxEditor = false;
+    }
    }
 
    // --- RIGHT COLUMN: PERKS (708px) ---

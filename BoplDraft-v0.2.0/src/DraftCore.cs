@@ -37,7 +37,8 @@ namespace BoplDraft {
   ReturnToLobby = 7,
   RequestSync = 8,
   HoverUpdate = 9,
-  ConfigSync = 10
+  ConfigSync = 10,
+  SandboxBuildUpdate = 11
  }
 
  public sealed class Card {
@@ -571,6 +572,63 @@ namespace BoplDraft {
    }
    return true;
   }
+
+  public bool ApplySingleBuildSnapshot(BuildSnapshot bs) {
+   if (bs == null) return false;
+   Build target;
+   if (!Builds.TryGetValue(bs.Id, out target) || target == null) return false;
+   target.Levels.Clear();
+   target.PerkOrder.Clear();
+   var orderedIds = new List<string>();
+   var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+   if (bs.PerkOrder != null) {
+    for (int i = 0; i < bs.PerkOrder.Count; i++) {
+     string pk = bs.PerkOrder[i];
+     int lvl;
+     if (!String.IsNullOrEmpty(pk) && bs.Levels != null && bs.Levels.TryGetValue(pk, out lvl) && lvl > 0 && seen.Add(pk)) {
+      orderedIds.Add(pk);
+     }
+    }
+   }
+   if (bs.Levels != null) {
+    foreach (var kv in bs.Levels.OrderBy(x => x.Key, StringComparer.Ordinal)) {
+     if (!String.IsNullOrEmpty(kv.Key) && kv.Value > 0 && seen.Add(kv.Key)) orderedIds.Add(kv.Key);
+    }
+   }
+   // Apply in reverse recency so newer perks win exclusive conflicts (same as Sandbox UI)
+   for (int i = orderedIds.Count - 1; i >= 0; i--) {
+    string pk = orderedIds[i];
+    var perk = Catalog.Perk(pk);
+    if (perk == null) continue;
+    int maxTier = perk.EffectiveMaxTier();
+    int lvl = Math.Min(maxTier, Math.Max(1, bs.Levels[pk]));
+    if (!String.IsNullOrEmpty(perk.ExclusiveGroup)) {
+     var toRemove = new List<string>();
+     foreach (var kv in target.Levels) {
+      var ep = Catalog.Perk(kv.Key);
+      if (ep != null && ep.Id != perk.Id && ep.ExclusiveGroup == perk.ExclusiveGroup) toRemove.Add(kv.Key);
+     }
+     for (int r = 0; r < toRemove.Count; r++) {
+      target.Levels.Remove(toRemove[r]);
+      target.PerkOrder.RemoveAll(x => String.Equals(x, toRemove[r], StringComparison.OrdinalIgnoreCase));
+     }
+    }
+    target.Levels[perk.Id] = lvl;
+    target.RecordPerkPicked(perk.Id);
+   }
+   target.Weapons.Clear();
+   int maxSlots = target.MaxWeaponSlots;
+   if (bs.Weapons != null) {
+    for (int i = 0; i < bs.Weapons.Count; i++) {
+     string w = bs.Weapons[i];
+     var def = Weapons.FirstOrDefault(x => String.Equals(x.Id, w, StringComparison.OrdinalIgnoreCase));
+     if (def != null && !target.Equipped(def.Id) && target.Weapons.Count < maxSlots) {
+      target.Weapons.Add(def.Id);
+     }
+    }
+   }
+   return true;
+  }
  }
 
  public sealed class BuildSnapshot {
@@ -579,6 +637,41 @@ namespace BoplDraft {
   public List<string> Weapons = new List<string>();
   public Dictionary<string, int> Levels = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
   public List<string> PerkOrder = new List<string>();
+
+  public static BuildSnapshot FromBuild(Build b) {
+   var bs = new BuildSnapshot();
+   if (b == null) return bs;
+   bs.Id = b.Id;
+   bs.Team = b.Team;
+   bs.Credits = b.Credits;
+   bs.Losses = b.Losses;
+   bs.Kills = b.Kills;
+   bs.Deaths = b.Deaths;
+   bs.PerksPicked = b.PerksPicked;
+   bs.RerollsUsed = b.RerollsUsed;
+   bs.SkipsUsed = b.SkipsUsed;
+   bs.WeaponsPicked = b.WeaponsPicked;
+   for (int i = 0; i < b.Weapons.Count; i++) bs.Weapons.Add(b.Weapons[i]);
+   var ordered = b.OrderedPerkIds();
+   for (int i = 0; i < ordered.Count; i++) {
+    string pk = ordered[i];
+    bs.PerkOrder.Add(pk);
+    bs.Levels[pk] = b.Level(pk);
+   }
+   return bs;
+  }
+
+  public BuildSnapshot Clone() {
+   var c = new BuildSnapshot {
+    Id = Id, Team = Team, Credits = Credits, Losses = Losses,
+    Kills = Kills, Deaths = Deaths, PerksPicked = PerksPicked,
+    RerollsUsed = RerollsUsed, SkipsUsed = SkipsUsed, WeaponsPicked = WeaponsPicked
+   };
+   for (int i = 0; i < Weapons.Count; i++) c.Weapons.Add(Weapons[i]);
+   foreach (var kv in Levels) c.Levels[kv.Key] = kv.Value;
+   for (int i = 0; i < PerkOrder.Count; i++) c.PerkOrder.Add(PerkOrder[i]);
+   return c;
+  }
  }
 
  public sealed class DraftSnapshot {
@@ -589,6 +682,8 @@ namespace BoplDraft {
   public sbyte HoveredIndex = -1;
   public sbyte PickedIndex = -1;
   public bool RevealWasInitial;
+  public bool SandboxMode;
+  public bool SandboxNoCooldowns;
   public string RoundMessage = "";
   public Dictionary<int, int> Scores = new Dictionary<int, int>();
   public List<int> Queue = new List<int>();
@@ -628,19 +723,7 @@ namespace BoplDraft {
     s.TotalMatchSeconds = match.TotalMatchSeconds;
     foreach (var kv in match.Scores) s.Scores[kv.Key] = kv.Value;
     foreach (var b in match.Builds.Values.OrderBy(x => x.Id)) {
-     var bs = new BuildSnapshot {
-      Id = b.Id, Team = b.Team, Credits = b.Credits, Losses = b.Losses,
-      Kills = b.Kills, Deaths = b.Deaths, PerksPicked = b.PerksPicked,
-      RerollsUsed = b.RerollsUsed, SkipsUsed = b.SkipsUsed, WeaponsPicked = b.WeaponsPicked
-     };
-     foreach (var w in b.Weapons) bs.Weapons.Add(w);
-     var ordered = b.OrderedPerkIds();
-     for (int oi = 0; oi < ordered.Count; oi++) {
-      string pk = ordered[oi];
-      bs.PerkOrder.Add(pk);
-      bs.Levels[pk] = b.Level(pk);
-     }
-     s.Builds.Add(bs);
+     s.Builds.Add(BuildSnapshot.FromBuild(b));
     }
    }
    if (queue != null) foreach (var id in queue) s.Queue.Add(id);
@@ -654,6 +737,12 @@ namespace BoplDraft {
   public string ModVersion;
   public bool Enabled;
   public int Goal;
+  public bool SandboxMode;
+ }
+
+ public sealed class SandboxBuildPacket {
+  public int MatchId;
+  public BuildSnapshot Build;
  }
 
  public sealed class DraftActionPacket {
@@ -679,7 +768,7 @@ namespace BoplDraft {
  }
 
  public static class DraftProtocol {
-  public const byte Version = 3;
+  public const byte Version = 4;
   public const int HeaderSize = 8;
   public const int MaxPacketSize = 3800;
   public static readonly byte[] Magic = { (byte)'B', (byte)'D', (byte)'R', (byte)'F' };
@@ -751,7 +840,7 @@ namespace BoplDraft {
 
   public static byte[] EncodeHello(HelloPacket p) {
    using (var ms = new MemoryStream()) using (var w = new BinaryWriter(ms)) {
-    w.Write(p.ProtocolVersion); WriteStr(w, p.ModVersion); w.Write(p.Enabled); w.Write(p.Goal);
+    w.Write(p.ProtocolVersion); WriteStr(w, p.ModVersion); w.Write(p.Enabled); w.Write(p.Goal); w.Write(p.SandboxMode);
     return ms.ToArray();
    }
   }
@@ -760,6 +849,7 @@ namespace BoplDraft {
    using (var ms = new MemoryStream(data)) using (var r = new BinaryReader(ms)) {
     var p = new HelloPacket();
     p.ProtocolVersion = r.ReadByte(); p.ModVersion = ReadStr(r); p.Enabled = r.ReadBoolean(); p.Goal = r.ReadInt32();
+    p.SandboxMode = ms.Position < ms.Length && r.ReadBoolean();
     return p;
    }
   }
@@ -779,12 +869,73 @@ namespace BoplDraft {
    }
   }
 
+  static void WriteBuildSnapshot(BinaryWriter w, BuildSnapshot b, List<WeaponDef> weapons) {
+   w.Write((byte)b.Id); w.Write((byte)b.Team); w.Write((ushort)b.Credits); w.Write((ushort)b.Losses);
+   w.Write((ushort)Math.Max(0, b.Kills)); w.Write((ushort)Math.Max(0, b.Deaths));
+   w.Write((ushort)Math.Max(0, b.PerksPicked)); w.Write((ushort)Math.Max(0, b.RerollsUsed));
+   w.Write((ushort)Math.Max(0, b.SkipsUsed)); w.Write((ushort)Math.Max(0, b.WeaponsPicked));
+   w.Write((byte)b.Weapons.Count);
+   foreach (var wep in b.Weapons) WriteWeaponRef(w, wep, weapons);
+   // Serialize perks in recency order (most recent first!) so online clients & spectators see identical recency sorting
+   var orderedKeys = new List<string>();
+   var seenKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+   for (int oi = 0; oi < b.PerkOrder.Count; oi++) {
+    string pk = b.PerkOrder[oi];
+    int lvl;
+    if (b.Levels.TryGetValue(pk, out lvl) && lvl > 0 && seenKeys.Add(pk)) orderedKeys.Add(pk);
+   }
+   foreach (var kv in b.Levels.OrderBy(x => x.Key, StringComparer.Ordinal)) {
+    if (kv.Value > 0 && seenKeys.Add(kv.Key)) orderedKeys.Add(kv.Key);
+   }
+   w.Write((ushort)orderedKeys.Count);
+   for (int oi = 0; oi < orderedKeys.Count; oi++) {
+    string pk = orderedKeys[oi];
+    WritePerkRef(w, pk);
+    w.Write((ushort)Math.Min(65535, Math.Max(0, b.Levels[pk])));
+   }
+  }
+
+  static BuildSnapshot ReadBuildSnapshot(BinaryReader r, List<WeaponDef> weapons) {
+   var b = new BuildSnapshot();
+   b.Id = r.ReadByte(); b.Team = r.ReadByte(); b.Credits = r.ReadUInt16(); b.Losses = r.ReadUInt16();
+   b.Kills = r.ReadUInt16(); b.Deaths = r.ReadUInt16();
+   b.PerksPicked = r.ReadUInt16(); b.RerollsUsed = r.ReadUInt16();
+   b.SkipsUsed = r.ReadUInt16(); b.WeaponsPicked = r.ReadUInt16();
+   int wc = r.ReadByte(); for (int j = 0; j < wc; j++) b.Weapons.Add(ReadWeaponRef(r, weapons));
+   int lc = r.ReadUInt16();
+   for (int j = 0; j < lc; j++) {
+    string pid = ReadPerkRef(r);
+    int lvl = r.ReadUInt16();
+    b.Levels[pid] = lvl;
+    if (!String.IsNullOrEmpty(pid) && lvl > 0 && !b.PerkOrder.Contains(pid)) b.PerkOrder.Add(pid);
+   }
+   return b;
+  }
+
+  public static byte[] EncodeSandboxBuild(SandboxBuildPacket p, List<WeaponDef> weapons) {
+   using (var ms = new MemoryStream()) using (var w = new BinaryWriter(ms)) {
+    w.Write(p.MatchId);
+    WriteBuildSnapshot(w, p.Build ?? new BuildSnapshot(), weapons);
+    return ms.ToArray();
+   }
+  }
+
+  public static SandboxBuildPacket DecodeSandboxBuild(byte[] data, List<WeaponDef> weapons) {
+   using (var ms = new MemoryStream(data)) using (var r = new BinaryReader(ms)) {
+    var p = new SandboxBuildPacket();
+    p.MatchId = r.ReadInt32();
+    p.Build = ReadBuildSnapshot(r, weapons);
+    return p;
+   }
+  }
+
   public static void WriteSnapshot(BinaryWriter w, DraftSnapshot s, List<WeaponDef> weapons) {
    w.Write(s.MatchId); w.Write(s.StateSeq); w.Write(s.Seed); w.Write((byte)Math.Min(255, s.Goal)); w.Write((ushort)s.Rounds);
    w.Write((ushort)Math.Max(0, s.Draws));
    w.Write(s.FastestRoundSeconds); w.Write(s.LongestRoundSeconds); w.Write(s.TotalMatchSeconds);
    w.Write((byte)s.Phase); w.Write((sbyte)s.TurnId); w.Write(s.ReadyMask);
    w.Write(s.HoveredIndex); w.Write(s.PickedIndex); w.Write(s.RevealWasInitial);
+   w.Write(s.SandboxMode); w.Write(s.SandboxNoCooldowns);
    WriteStr(w, s.RoundMessage);
    w.Write((byte)s.Scores.Count);
    foreach (var kv in s.Scores.OrderBy(x => x.Key)) { w.Write((byte)kv.Key); w.Write((ushort)kv.Value); }
@@ -797,29 +948,7 @@ namespace BoplDraft {
    }
    w.Write((byte)s.Builds.Count);
    foreach (var b in s.Builds.OrderBy(x => x.Id)) {
-    w.Write((byte)b.Id); w.Write((byte)b.Team); w.Write((ushort)b.Credits); w.Write((ushort)b.Losses);
-    w.Write((ushort)Math.Max(0, b.Kills)); w.Write((ushort)Math.Max(0, b.Deaths));
-    w.Write((ushort)Math.Max(0, b.PerksPicked)); w.Write((ushort)Math.Max(0, b.RerollsUsed));
-    w.Write((ushort)Math.Max(0, b.SkipsUsed)); w.Write((ushort)Math.Max(0, b.WeaponsPicked));
-    w.Write((byte)b.Weapons.Count);
-    foreach (var wep in b.Weapons) WriteWeaponRef(w, wep, weapons);
-    // Serialize perks in recency order (most recent first!) so online clients & spectators see identical recency sorting
-    var orderedKeys = new List<string>();
-    var seenKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-    for (int oi = 0; oi < b.PerkOrder.Count; oi++) {
-     string pk = b.PerkOrder[oi];
-     int lvl;
-     if (b.Levels.TryGetValue(pk, out lvl) && lvl > 0 && seenKeys.Add(pk)) orderedKeys.Add(pk);
-    }
-    foreach (var kv in b.Levels.OrderBy(x => x.Key, StringComparer.Ordinal)) {
-     if (kv.Value > 0 && seenKeys.Add(kv.Key)) orderedKeys.Add(kv.Key);
-    }
-    w.Write((ushort)orderedKeys.Count);
-    for (int oi = 0; oi < orderedKeys.Count; oi++) {
-     string pk = orderedKeys[oi];
-     WritePerkRef(w, pk);
-     w.Write((ushort)Math.Min(65535, Math.Max(0, b.Levels[pk])));
-    }
+    WriteBuildSnapshot(w, b, weapons);
    }
   }
 
@@ -830,25 +959,14 @@ namespace BoplDraft {
    s.FastestRoundSeconds = r.ReadSingle(); s.LongestRoundSeconds = r.ReadSingle(); s.TotalMatchSeconds = r.ReadSingle();
    s.Phase = (DraftPhase)r.ReadByte(); s.TurnId = r.ReadSByte(); s.ReadyMask = r.ReadByte();
    s.HoveredIndex = r.ReadSByte(); s.PickedIndex = r.ReadSByte(); s.RevealWasInitial = r.ReadBoolean();
+   s.SandboxMode = r.ReadBoolean(); s.SandboxNoCooldowns = r.ReadBoolean();
    s.RoundMessage = ReadStr(r);
    int sc = r.ReadByte(); for (int i = 0; i < sc; i++) { int t = r.ReadByte(); int v = r.ReadUInt16(); s.Scores[t] = v; }
    int qc = r.ReadByte(); for (int i = 0; i < qc; i++) s.Queue.Add(r.ReadByte());
    int cc = r.ReadByte(); for (int i = 0; i < cc; i++) { Kind k = (Kind)r.ReadByte(); string id = k == Kind.Weapon ? ReadWeaponRef(r, weapons) : ReadPerkRef(r); s.Cards.Add(new Card(k, id)); }
    int bc = r.ReadByte();
    for (int i = 0; i < bc; i++) {
-    var b = new BuildSnapshot(); b.Id = r.ReadByte(); b.Team = r.ReadByte(); b.Credits = r.ReadUInt16(); b.Losses = r.ReadUInt16();
-    b.Kills = r.ReadUInt16(); b.Deaths = r.ReadUInt16();
-    b.PerksPicked = r.ReadUInt16(); b.RerollsUsed = r.ReadUInt16();
-    b.SkipsUsed = r.ReadUInt16(); b.WeaponsPicked = r.ReadUInt16();
-    int wc = r.ReadByte(); for (int j = 0; j < wc; j++) b.Weapons.Add(ReadWeaponRef(r, weapons));
-    int lc = r.ReadUInt16();
-    for (int j = 0; j < lc; j++) {
-     string pid = ReadPerkRef(r);
-     int lvl = r.ReadUInt16();
-     b.Levels[pid] = lvl;
-     if (!String.IsNullOrEmpty(pid) && lvl > 0 && !b.PerkOrder.Contains(pid)) b.PerkOrder.Add(pid);
-    }
-    s.Builds.Add(b);
+    s.Builds.Add(ReadBuildSnapshot(r, weapons));
    }
    return s;
   }

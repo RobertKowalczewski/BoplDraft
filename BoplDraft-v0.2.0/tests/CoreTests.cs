@@ -260,6 +260,57 @@ public static class CoreTests {
    var skipActOut = DraftProtocol.DecodeAction(DraftProtocol.EncodeAction(skipActIn));
    Check(skipActOut.Kind == DraftActionKind.SkipPick, "SkipPick action packet round-trip");
 
+   // 11. Online Sandbox protocol & single-build snapshot validation tests
+   var helloIn = new HelloPacket { ProtocolVersion = DraftProtocol.Version, ModVersion = "0.4.0", Enabled = false, Goal = 10, SandboxMode = true };
+   var helloOut = DraftProtocol.DecodeHello(DraftProtocol.EncodeHello(helloIn));
+   Check(helloOut.ProtocolVersion == DraftProtocol.Version && helloOut.SandboxMode && !helloOut.Enabled && helloOut.Goal == 10, "HelloPacket SandboxMode round-trip");
+
+   snapIn.SandboxMode = true;
+   snapIn.SandboxNoCooldowns = true;
+   var sbSnapOut = DraftProtocol.DecodeSnapshot(DraftProtocol.EncodeSnapshot(snapIn, orderedWeapons), orderedWeapons);
+   Check(sbSnapOut.SandboxMode && sbSnapOut.SandboxNoCooldowns, "DraftSnapshot SandboxMode & SandboxNoCooldowns round-trip");
+
+   var sbEng = new Engine(orderedWeapons, Catalog.Perks, 777, 999);
+   var sbP1 = sbEng.Add(1, 0);
+   sbP1.Weapons.Add("Bow");
+   var sampleCommon = Catalog.Perks.First(p => p.Rarity == Rarity.Common && p.EffectiveMaxTier() > 50);
+   var sampleRare = Catalog.Perks.First(p => p.Rarity == Rarity.Rare);
+   var sampleUnique = Catalog.Perks.First(p => p.Rarity == Rarity.Unique);
+   var sbEdit = new BuildSnapshot { Id = 1, Team = 0 };
+   sbEdit.Weapons.Add("Dash");
+   sbEdit.Weapons.Add("Missile");
+   sbEdit.Weapons.Add("Black Hole");
+   sbEdit.Weapons.Add("Rock"); // exceeds 3 slots -> must be clamped to 3
+   sbEdit.Levels[sampleUnique.Id] = 4; // Unique max tier is 1 -> must clamp to 1
+   sbEdit.Levels[sampleCommon.Id] = 50;
+   sbEdit.Levels[sampleRare.Id] = 9; // Rare max tier is 3 -> must clamp to 3
+   sbEdit.PerkOrder.Add(sampleUnique.Id);
+   sbEdit.PerkOrder.Add(sampleCommon.Id);
+   sbEdit.PerkOrder.Add(sampleRare.Id);
+   var sbPktIn = new SandboxBuildPacket { MatchId = 4242, Build = sbEdit };
+   byte[] sbFramed = DraftProtocol.Frame(DraftMsgType.SandboxBuildUpdate, DraftProtocol.EncodeSandboxBuild(sbPktIn, orderedWeapons));
+   DraftMsgType sbType; byte[] sbUnframed;
+   Check(DraftProtocol.TryUnframe(sbFramed, sbFramed.Length, out sbType, out sbUnframed) && sbType == DraftMsgType.SandboxBuildUpdate, "SandboxBuildUpdate frame/unframe");
+   var sbPktOut = DraftProtocol.DecodeSandboxBuild(sbUnframed, orderedWeapons);
+   Check(sbPktOut.MatchId == 4242 && sbPktOut.Build.Id == 1 && sbPktOut.Build.Weapons.Count == 4, "SandboxBuildPacket decoded");
+   Check(sbEng.ApplySingleBuildSnapshot(sbPktOut.Build), "ApplySingleBuildSnapshot succeeds");
+   Check(sbP1.Weapons.Count == 3 && sbP1.Equipped("Dash") && sbP1.Equipped("Missile") && sbP1.Equipped("Black Hole") && !sbP1.Equipped("Rock"), "ApplySingleBuildSnapshot clamps weapons to MaxWeaponSlots");
+   Check(sbP1.Level(sampleUnique.Id) == 1 && sbP1.Level(sampleCommon.Id) == 50 && sbP1.Level(sampleRare.Id) == 3, "ApplySingleBuildSnapshot clamps Unique/Rare tiers and preserves Common");
+
+   // Exclusive group check: newer exclusive perk in PerkOrder must win
+   var exclEdit = new BuildSnapshot { Id = 1, Team = 0 };
+   exclEdit.Weapons.Add("Black Hole");
+   var exclGroup = Catalog.Perks.Where(p => !String.IsNullOrEmpty(p.ExclusiveGroup)).GroupBy(p => p.ExclusiveGroup).FirstOrDefault(g => g.Count() >= 2);
+   if (exclGroup != null) {
+    var pair = exclGroup.ToList();
+    exclEdit.Levels[pair[0].Id] = 1;
+    exclEdit.Levels[pair[1].Id] = 1;
+    exclEdit.PerkOrder.Add(pair[1].Id); // pair[1] is newer (index 0)
+    exclEdit.PerkOrder.Add(pair[0].Id);
+    Check(sbEng.ApplySingleBuildSnapshot(exclEdit), "ApplySingleBuildSnapshot handles exclusive conflict");
+    Check(sbP1.Level(pair[1].Id) == 1 && sbP1.Level(pair[0].Id) == 0, "ApplySingleBuildSnapshot keeps newest exclusive perk");
+   }
+
    Console.WriteLine("PASS: " + checks + " assertions, " + Catalog.Perks.Count + " perks verified, " + drafts + " drafts tested (C=" + commonHits + ", R=" + rareHits + ", U=" + uniqueHits + ", W=" + weaponHits + ")");
    return 0;
   } catch (Exception e) {

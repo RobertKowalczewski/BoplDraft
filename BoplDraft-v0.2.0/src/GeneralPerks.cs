@@ -414,7 +414,7 @@ namespace BoplDraft {
   public static void CooldownPostfix(AbilityMonoBehaviour __instance, ref Fix __result) {
    if (!Plugin.Active || Plugin.Match == null || __instance == null) return;
    if (__result <= Fix.Zero) return;
-   if (Plugin.SandboxMode && Plugin.SandboxNoCooldowns && !Plugin.Online) {
+   if (Plugin.SandboxMode && Plugin.SandboxNoCooldowns) {
     __result = (Fix)0.05;
     return;
    }

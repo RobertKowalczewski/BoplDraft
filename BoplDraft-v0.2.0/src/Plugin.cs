@@ -121,7 +121,7 @@ namespace BoplDraft {
   public static void MenuPulse() { if (!menuPulseLogged) { menuPulseLogged = true; Diagnostic("Local character select Update reached"); } EnsureDriver("local menu Update", true); }
   public static void OnlineMenuPulse() { if (!onlineMenuPulseLogged) { onlineMenuPulseLogged = true; Diagnostic("Online character select Update reached"); } EnsureDriver("online menu Update", true); }
   public static void LocalMenu() { Diagnostic("Local character select Awake"); Reset(); DraftNet.ResetAll(); initialSpawnAttempted = false; EnsureDriver("local menu Awake", true); }
-  public static void OnlineMenu() { Diagnostic("Online character select Awake"); SandboxMode = false; Reset(); DraftNet.OnEnterOnlineMenu(); initialSpawnAttempted = false; EnsureDriver("online menu Awake", true); }
+  public static void OnlineMenu() { Diagnostic("Online character select Awake"); Reset(); DraftNet.OnEnterOnlineMenu(); initialSpawnAttempted = false; EnsureDriver("online menu Awake", true); }
   public static void OnlineForceStart() { Diagnostic("Online ForceStartGame"); EnsureDriver("online ForceStartGame", true); DraftNet.OnOnlineForceStartGame(); }
 
   public static bool SocketMessagePrefix(NetIdentity identity, IntPtr data, int size) {
@@ -336,7 +336,7 @@ namespace BoplDraft {
    } catch (Exception e) { Error(e); Reset(); return true; }
   }
 
-  static void SeedSandboxWeaponsFromPlayer(Build b, Player p) {
+  internal static void SeedSandboxWeaponsFromPlayer(Build b, Player p) {
    if (b == null || p == null) return;
    if (p.Abilities != null) {
     for (int i = 0; i < p.Abilities.Count && b.Weapons.Count < 3; i++) {
@@ -507,7 +507,8 @@ namespace BoplDraft {
   internal static void RestartCurrentRound(bool advanceLevel = false) {
    if (!Active || Match == null) return;
    if (Online) {
-    DraftNet.HostRestartCurrentRound();
+    if (SandboxMode) DraftNet.HostSandboxApplyAndRestart(advanceLevel);
+    else DraftNet.HostRestartCurrentRound();
     return;
    }
    try {
