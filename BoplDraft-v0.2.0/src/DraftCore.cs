@@ -63,8 +63,78 @@ namespace BoplDraft {
   public int WeaponsPicked;
   public List<string> Weapons = new List<string>();
   public Dictionary<string, int> Levels = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+  // Active Devil's Bargain remaining round counts (each starts at 6 and disappears at 0)
+  public Dictionary<string, int> CurseRounds = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+  // One-time reward from Pogo Bopl: guarantees 1 Rare/Unique card on next draft
+  public bool PendingGuaranteedRare;
   // Most-recently picked/upgraded perk IDs first (index 0 = newest)
   public List<string> PerkOrder = new List<string>();
+
+  public int ActiveCurseCount() {
+   int count = 0;
+   foreach (var kv in Levels) {
+    if (kv.Value <= 0) continue;
+    var p = Catalog.Perk(kv.Key);
+    if (p != null && p.IsNegative) count++;
+   }
+   return count;
+  }
+
+  public int CurseRemainingRounds(string id) {
+   int rem;
+   if (CurseRounds.TryGetValue(id, out rem) && rem > 0) return rem;
+   return Level(id) > 0 ? Math.Max(1, DraftConfig.Settings.DevilsBargainDuration) : 0;
+  }
+
+  public int ExtraOfferSlots() {
+   int n = 0;
+   foreach (var kv in Levels) {
+    if (kv.Value <= 0) continue;
+    var p = Catalog.Perk(kv.Key);
+    if (p != null && p.IsNegative && p.CurseReward == CurseRewardKind.ExtraOfferSlot) n++;
+   }
+   return n;
+  }
+
+  public int ExtraPicksPerDraft() {
+   int n = 0;
+   foreach (var kv in Levels) {
+    if (kv.Value <= 0) continue;
+    var p = Catalog.Perk(kv.Key);
+    if (p != null && p.IsNegative && p.CurseReward == CurseRewardKind.ExtraPick) n++;
+   }
+   return n;
+  }
+
+  public double CurseLuckMultiplier() {
+   double mul = 1.0;
+   foreach (var kv in Levels) {
+    if (kv.Value <= 0) continue;
+    var p = Catalog.Perk(kv.Key);
+    if (p != null && p.IsNegative && p.CurseReward == CurseRewardKind.DoubleLuck) mul *= 2.0;
+   }
+   return mul;
+  }
+
+  public int BonusRerollsPerRound() {
+   int n = 0;
+   foreach (var kv in Levels) {
+    if (kv.Value <= 0) continue;
+    var p = Catalog.Perk(kv.Key);
+    if (p != null && p.IsNegative && p.CurseReward == CurseRewardKind.RerollPerRound) n++;
+   }
+   return n;
+  }
+
+  public double DevilsBargainChancePercent() {
+   double chance = DraftConfig.Settings.DevilsBargainBaseChance;
+   int dpLvl = Level("gen_dark_pact");
+   if (dpLvl > 0) {
+    var dp = Catalog.Perk("gen_dark_pact");
+    if (dp != null) chance += dp.ValueAtLevel(dpLvl);
+   }
+   return Math.Max(0.0, Math.Min(100.0, chance));
+  }
 
   public void RecordPerkPicked(string id) {
    if (String.IsNullOrEmpty(id)) return;
@@ -181,6 +251,7 @@ namespace BoplDraft {
   public int Seed;
   public int Rounds;
   public int Draws;
+  public bool AllowClientSidedCurses = true;
   public float FastestRoundSeconds;
   public float LongestRoundSeconds;
   public float TotalMatchSeconds;
@@ -220,6 +291,32 @@ namespace BoplDraft {
 
   public void EndRound(int? winner) {
    Rounds++;
+   // Apply Devil's Bargain per-round rewards & decrement 6-round timers for all active curses
+   foreach (var b in Builds.Values) {
+    int bonusRerolls = b.BonusRerollsPerRound();
+    if (bonusRerolls > 0) {
+     b.Credits += bonusRerolls;
+    }
+    var toExpire = new List<string>();
+    var activeCurses = new List<string>();
+    foreach (var kv in b.Levels) {
+     if (kv.Value <= 0) continue;
+     var pd = Catalog.Perk(kv.Key);
+     if (pd != null && pd.IsNegative) activeCurses.Add(kv.Key);
+    }
+    for (int ci = 0; ci < activeCurses.Count; ci++) {
+     string cid = activeCurses[ci];
+     int rem = b.CurseRemainingRounds(cid) - 1;
+     if (rem <= 0) toExpire.Add(cid);
+     else b.CurseRounds[cid] = rem;
+    }
+    for (int ei = 0; ei < toExpire.Count; ei++) {
+     string cid = toExpire[ei];
+     b.CurseRounds.Remove(cid);
+     b.Levels.Remove(cid);
+     b.PerkOrder.RemoveAll(x => String.Equals(x, cid, StringComparison.OrdinalIgnoreCase));
+    }
+   }
    if (!winner.HasValue) {
     Draws++;
     return;
@@ -246,11 +343,15 @@ namespace BoplDraft {
   }
 
   public void Skip(Build b) {
-   if (b != null) b.SkipsUsed++;
+   if (b != null) {
+    b.SkipsUsed++;
+    b.PendingGuaranteedRare = false;
+   }
   }
 
   public List<Card> Offer(Build b, bool initial, List<Card> previous = null) {
-   int targetCount = Math.Max(1, DraftConfig.Settings.OfferCount);
+   int baseCount = Math.Max(1, DraftConfig.Settings.OfferCount);
+   int targetCount = initial ? baseCount : (baseCount + b.ExtraOfferSlots());
    var result = new List<Card>();
    var excluded = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
    var any = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -268,12 +369,22 @@ namespace BoplDraft {
    var usedExclGroups = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
    var s = DraftConfig.Settings;
    bool hasThreeOrFull = b.Weapons.Count >= 3 || b.Weapons.Count >= b.MaxWeaponSlots;
+   double luckMul = b.CurseLuckMultiplier();
    double wCommon = hasThreeOrFull ? s.Weight3W_Common : s.WeightLt3W_Common;
-   double wRare = hasThreeOrFull ? s.Weight3W_Rare : s.WeightLt3W_Rare;
-   double wUnique = hasThreeOrFull ? s.Weight3W_Unique : s.WeightLt3W_Unique;
+   double wRare = (hasThreeOrFull ? s.Weight3W_Rare : s.WeightLt3W_Rare) * luckMul;
+   double wUnique = (hasThreeOrFull ? s.Weight3W_Unique : s.WeightLt3W_Unique) * luckMul;
    double wWeapon = b.MaxWeaponSlots <= 0 ? 0.0 : (hasThreeOrFull ? s.Weight3W_Weapon : s.WeightLt3W_Weapon);
 
-   for (int slot = 0; slot < targetCount; slot++) {
+   int startSlot = 0;
+   // Pogo Bopl reward: guarantee 1 Rare or Unique card on the next draft!
+   if (b.PendingGuaranteedRare && targetCount > 0) {
+    if (PickWeightedSlot(result, b, excluded, usedExclGroups, 0.0, wRare > 0 ? wRare : 1.0, wUnique > 0 ? wUnique : 1.0, 0.0) ||
+        PickWeightedSlot(result, b, any, usedExclGroups, 0.0, wRare > 0 ? wRare : 1.0, wUnique > 0 ? wUnique : 1.0, 0.0)) {
+     startSlot = 1;
+    }
+   }
+
+   for (int slot = startSlot; slot < targetCount; slot++) {
     if (!PickWeightedSlot(result, b, excluded, usedExclGroups, wCommon, wRare, wUnique, wWeapon)) {
      if (!PickWeightedSlot(result, b, any, usedExclGroups, wCommon, wRare, wUnique, wWeapon)) {
       break;
@@ -282,7 +393,38 @@ namespace BoplDraft {
    }
 
    Shuffle(result);
+
+   // Devil's Bargain bonus card: 15% base chance (+Dark Temptation) to appear as an EXTRA card alongside normal choices
+   double curseChance = b.DevilsBargainChancePercent() / 100.0;
+   if (curseChance > 0.0 && rng.NextDouble() < curseChance) {
+    var cursePool = EligibleCursePool(b, result, excluded);
+    if (cursePool.Count == 0) cursePool = EligibleCursePool(b, result, any);
+    if (cursePool.Count > 0) {
+     var pickedCurse = cursePool[rng.Next(cursePool.Count)];
+     result.Add(new Card(Kind.Perk, pickedCurse.Id));
+    }
+   }
+
    return result;
+  }
+
+  List<PerkDef> EligibleCursePool(Build b, List<Card> existing, HashSet<string> excluded) {
+   var pool = new List<PerkDef>();
+   for (int i = 0; i < Perks.Count; i++) {
+    var p = Perks[i];
+    if (p.Rarity != Rarity.Curse) continue;
+    if (p.ClientOnly && !AllowClientSidedCurses) continue;
+    if (!b.Eligible(p)) continue;
+    string key = Kind.Perk + ":" + p.Id;
+    if (excluded.Contains(key)) continue;
+    bool dup = false;
+    for (int j = 0; j < existing.Count; j++) {
+     if (String.Equals(existing[j].Key, key, StringComparison.OrdinalIgnoreCase)) { dup = true; break; }
+    }
+    if (dup) continue;
+    pool.Add(p);
+   }
+   return pool;
   }
 
   bool PickWeightedSlot(
@@ -437,12 +579,18 @@ namespace BoplDraft {
     b.Levels[p.Id] = b.Level(p.Id) + 1;
     b.PerksPicked++;
     b.RecordPerkPicked(p.Id);
+    b.PendingGuaranteedRare = false;
+    if (p.IsNegative) {
+     b.CurseRounds[p.Id] = Math.Max(1, DraftConfig.Settings.DevilsBargainDuration);
+     if (p.CurseReward == CurseRewardKind.GuaranteedRareNext) b.PendingGuaranteedRare = true;
+    }
     b.TrimWeaponSlots();
     return true;
    }
    if (!Weapons.Any(w => String.Equals(w.Id, c.Id, StringComparison.OrdinalIgnoreCase)) || b.Equipped(c.Id)) return false;
    int maxSlots = b.MaxWeaponSlots;
    if (maxSlots <= 0) return false;
+   b.PendingGuaranteedRare = false;
    if (b.Weapons.Count < maxSlots) {
     b.Weapons.Add(c.Id);
     b.WeaponsPicked++;
@@ -475,8 +623,12 @@ namespace BoplDraft {
     b.RerollsUsed = bs.RerollsUsed;
     b.SkipsUsed = bs.SkipsUsed;
     b.WeaponsPicked = bs.WeaponsPicked;
+    b.PendingGuaranteedRare = bs.PendingGuaranteedRare;
     foreach (var kv in bs.Levels) {
      if (!String.IsNullOrEmpty(kv.Key) && kv.Value > 0) b.Levels[kv.Key] = kv.Value;
+    }
+    foreach (var kv in bs.CurseRounds) {
+     if (!String.IsNullOrEmpty(kv.Key) && kv.Value > 0 && b.Level(kv.Key) > 0) b.CurseRounds[kv.Key] = kv.Value;
     }
     for (int pIdx = 0; pIdx < bs.PerkOrder.Count; pIdx++) {
      string pidStr = bs.PerkOrder[pIdx];
@@ -554,10 +706,15 @@ namespace BoplDraft {
     target.RerollsUsed = Math.Max(0, bs.RerollsUsed);
     target.SkipsUsed = Math.Max(0, bs.SkipsUsed);
     target.WeaponsPicked = Math.Max(0, bs.WeaponsPicked);
+    target.PendingGuaranteedRare = bs.PendingGuaranteedRare;
     target.Levels.Clear();
+    target.CurseRounds.Clear();
     target.PerkOrder.Clear();
     foreach (var kv in bs.Levels) {
      if (Catalog.Perk(kv.Key) != null && kv.Value > 0) target.Levels[kv.Key] = kv.Value;
+    }
+    foreach (var kv in bs.CurseRounds) {
+     if (Catalog.Perk(kv.Key) != null && kv.Value > 0 && target.Level(kv.Key) > 0) target.CurseRounds[kv.Key] = kv.Value;
     }
     for (int pIdx = 0; pIdx < bs.PerkOrder.Count; pIdx++) {
      string pidStr = bs.PerkOrder[pIdx];
@@ -583,6 +740,7 @@ namespace BoplDraft {
    Build target;
    if (!Builds.TryGetValue(bs.Id, out target) || target == null) return false;
    target.Levels.Clear();
+   target.CurseRounds.Clear();
    target.PerkOrder.Clear();
    var orderedIds = new List<string>();
    var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -619,6 +777,10 @@ namespace BoplDraft {
      }
     }
     target.Levels[perk.Id] = lvl;
+    if (perk.IsNegative) {
+     int cr;
+     target.CurseRounds[perk.Id] = (bs.CurseRounds != null && bs.CurseRounds.TryGetValue(perk.Id, out cr) && cr > 0) ? cr : Math.Max(1, DraftConfig.Settings.DevilsBargainDuration);
+    }
     target.RecordPerkPicked(perk.Id);
    }
    target.Weapons.Clear();
@@ -641,6 +803,8 @@ namespace BoplDraft {
   public int Kills, Deaths, PerksPicked, RerollsUsed, SkipsUsed, WeaponsPicked;
   public List<string> Weapons = new List<string>();
   public Dictionary<string, int> Levels = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+  public Dictionary<string, int> CurseRounds = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+  public bool PendingGuaranteedRare;
   public List<string> PerkOrder = new List<string>();
 
   public static BuildSnapshot FromBuild(Build b) {
@@ -656,12 +820,16 @@ namespace BoplDraft {
    bs.RerollsUsed = b.RerollsUsed;
    bs.SkipsUsed = b.SkipsUsed;
    bs.WeaponsPicked = b.WeaponsPicked;
+   bs.PendingGuaranteedRare = b.PendingGuaranteedRare;
    for (int i = 0; i < b.Weapons.Count; i++) bs.Weapons.Add(b.Weapons[i]);
    var ordered = b.OrderedPerkIds();
    for (int i = 0; i < ordered.Count; i++) {
     string pk = ordered[i];
     bs.PerkOrder.Add(pk);
     bs.Levels[pk] = b.Level(pk);
+   }
+   foreach (var kv in b.CurseRounds) {
+    if (kv.Value > 0 && b.Level(kv.Key) > 0) bs.CurseRounds[kv.Key] = kv.Value;
    }
    return bs;
   }
@@ -670,10 +838,12 @@ namespace BoplDraft {
    var c = new BuildSnapshot {
     Id = Id, Team = Team, Credits = Credits, Losses = Losses,
     Kills = Kills, Deaths = Deaths, PerksPicked = PerksPicked,
-    RerollsUsed = RerollsUsed, SkipsUsed = SkipsUsed, WeaponsPicked = WeaponsPicked
+    RerollsUsed = RerollsUsed, SkipsUsed = SkipsUsed, WeaponsPicked = WeaponsPicked,
+    PendingGuaranteedRare = PendingGuaranteedRare
    };
    for (int i = 0; i < Weapons.Count; i++) c.Weapons.Add(Weapons[i]);
    foreach (var kv in Levels) c.Levels[kv.Key] = kv.Value;
+   foreach (var kv in CurseRounds) c.CurseRounds[kv.Key] = kv.Value;
    for (int i = 0; i < PerkOrder.Count; i++) c.PerkOrder.Add(PerkOrder[i]);
    return c;
   }
@@ -689,6 +859,8 @@ namespace BoplDraft {
   public bool RevealWasInitial;
   public bool SandboxMode;
   public bool SandboxNoCooldowns;
+  public byte PicksRemaining = 1;
+  public byte PicksTotal = 1;
   public string RoundMessage = "";
   public Dictionary<int, int> Scores = new Dictionary<int, int>();
   public List<int> Queue = new List<int>();
@@ -773,7 +945,7 @@ namespace BoplDraft {
  }
 
  public static class DraftProtocol {
-  public const byte Version = 4;
+  public const byte Version = 5;
   public const int HeaderSize = 8;
   public const int MaxPacketSize = 3800;
   public static readonly byte[] Magic = { (byte)'B', (byte)'D', (byte)'R', (byte)'F' };
@@ -898,6 +1070,13 @@ namespace BoplDraft {
     WritePerkRef(w, pk);
     w.Write((ushort)Math.Min(65535, Math.Max(0, b.Levels[pk])));
    }
+   w.Write(b.PendingGuaranteedRare);
+   var curseEntries = b.CurseRounds.Where(kv => kv.Value > 0).OrderBy(kv => kv.Key, StringComparer.Ordinal).ToList();
+   w.Write((byte)Math.Min(255, curseEntries.Count));
+   for (int ci = 0; ci < curseEntries.Count && ci < 255; ci++) {
+    WritePerkRef(w, curseEntries[ci].Key);
+    w.Write((byte)Math.Min(255, curseEntries[ci].Value));
+   }
   }
 
   static BuildSnapshot ReadBuildSnapshot(BinaryReader r, List<WeaponDef> weapons) {
@@ -913,6 +1092,13 @@ namespace BoplDraft {
     int lvl = r.ReadUInt16();
     b.Levels[pid] = lvl;
     if (!String.IsNullOrEmpty(pid) && lvl > 0 && !b.PerkOrder.Contains(pid)) b.PerkOrder.Add(pid);
+   }
+   b.PendingGuaranteedRare = r.ReadBoolean();
+   int cc = r.ReadByte();
+   for (int j = 0; j < cc; j++) {
+    string cid = ReadPerkRef(r);
+    int rem = r.ReadByte();
+    if (!String.IsNullOrEmpty(cid) && rem > 0) b.CurseRounds[cid] = rem;
    }
    return b;
   }
@@ -941,6 +1127,7 @@ namespace BoplDraft {
    w.Write((byte)s.Phase); w.Write((sbyte)s.TurnId); w.Write(s.ReadyMask);
    w.Write(s.HoveredIndex); w.Write(s.PickedIndex); w.Write(s.RevealWasInitial);
    w.Write(s.SandboxMode); w.Write(s.SandboxNoCooldowns);
+   w.Write(s.PicksRemaining); w.Write(s.PicksTotal);
    WriteStr(w, s.RoundMessage);
    w.Write((byte)s.Scores.Count);
    foreach (var kv in s.Scores.OrderBy(x => x.Key)) { w.Write((byte)kv.Key); w.Write((ushort)kv.Value); }
@@ -965,6 +1152,7 @@ namespace BoplDraft {
    s.Phase = (DraftPhase)r.ReadByte(); s.TurnId = r.ReadSByte(); s.ReadyMask = r.ReadByte();
    s.HoveredIndex = r.ReadSByte(); s.PickedIndex = r.ReadSByte(); s.RevealWasInitial = r.ReadBoolean();
    s.SandboxMode = r.ReadBoolean(); s.SandboxNoCooldowns = r.ReadBoolean();
+   s.PicksRemaining = Math.Max((byte)1, r.ReadByte()); s.PicksTotal = Math.Max((byte)1, r.ReadByte());
    s.RoundMessage = ReadStr(r);
    int sc = r.ReadByte(); for (int i = 0; i < sc; i++) { int t = r.ReadByte(); int v = r.ReadUInt16(); s.Scores[t] = v; }
    int qc = r.ReadByte(); for (int i = 0; i < qc; i++) s.Queue.Add(r.ReadByte());

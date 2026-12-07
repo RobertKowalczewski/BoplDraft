@@ -56,6 +56,8 @@ namespace BoplDraft {
   internal static bool RevealWasInitial;
   internal static float RevealStartedAt;
   internal static float RevealEndsAt;
+  internal static byte PicksRemaining = 1;
+  internal static byte PicksTotalForTurn = 1;
   static float roundStartedAt;
   static readonly Dictionary<int, int> deathsAtRoundStart = new Dictionary<int, int>();
   static readonly FieldInfo PlayerGamesWonField = AccessTools.Field(typeof(Player), "<GamesWon>k__BackingField");
@@ -196,6 +198,7 @@ namespace BoplDraft {
 
     // Modular new perk runtime patches (all old v0.2.0 perks removed!)
     GeneralPerks.InstallPatches(harmony);
+    NegativePerks.InstallPatches(harmony);
     WeaponPerks_Mobility.InstallPatches(harmony);
     WeaponPerks_Projectiles.InstallPatches(harmony);
     WeaponPerks_RaysAndBeams.InstallPatches(harmony);
@@ -297,6 +300,7 @@ namespace BoplDraft {
      var defs = BuildWeaponDefs();
      int seed = Seed.Value == 0 ? Environment.TickCount : Seed.Value;
      Match = new Engine(defs, Catalog.Perks, seed, 999);
+     Match.AllowClientSidedCurses = (players.Count <= 1);
      foreach (var p in players.OrderBy(x => x.Id)) {
       var b = Match.Add(p.Id, p.Team);
       SeedSandboxWeaponsFromPlayer(b, p);
@@ -312,6 +316,8 @@ namespace BoplDraft {
     var draftDefs = BuildWeaponDefs();
     int draftSeed = Seed.Value == 0 ? Environment.TickCount : Seed.Value;
     Match = new Engine(draftDefs, Catalog.Perks, draftSeed, Math.Max(1, Math.Min(30, Goal.Value)));
+    // Local PvP shares one screen -> disable client-sided visual curses!
+    Match.AllowClientSidedCurses = false;
     foreach (var p in players.OrderBy(x => x.Id)) Match.Add(p.Id, p.Team);
     delayedSpawn = __instance;
     if (PendingSaveLoad) {
@@ -375,18 +381,41 @@ namespace BoplDraft {
   }
 
   internal static void FinishRevealInternal() {
+   int pickedIdx = PickedCardIndex;
    PickedCardIndex = -1;
    HoveredCardIndex = -1;
    State = RevealWasInitial ? DraftPhase.Initial : DraftPhase.Draft;
+   if (!RevealWasInitial && Turn != null && PicksRemaining > 1) {
+    PicksRemaining--;
+    if (pickedIdx >= 0 && pickedIdx < Cards.Count) Cards.RemoveAt(pickedIdx);
+    // Prune any remaining card that became ineligible after the first pick (e.g., mutually exclusive partner, duplicate weapon, 0 weapon slots)
+    for (int i = Cards.Count - 1; i >= 0; i--) {
+     var c = Cards[i];
+     if (c.Kind == Kind.Perk) {
+      var pd = Catalog.Perk(c.Id);
+      if (pd == null || !Turn.Eligible(pd)) Cards.RemoveAt(i);
+     } else {
+      if (Turn.MaxWeaponSlots <= 0 || Turn.Equipped(c.Id)) Cards.RemoveAt(i);
+     }
+    }
+    if (Cards.Count > 0) {
+     Replacement = null;
+     return;
+    }
+   }
    Advance();
   }
 
   static void Advance() {
    Replacement = null; Cards = new List<Card>(); Turn = null;
    HoveredCardIndex = -1; PickedCardIndex = -1;
+   PicksRemaining = 1; PicksTotalForTurn = 1;
    if (Queue.Count > 0) {
     Turn = Match.Builds[Queue.Dequeue()];
-    Cards = Match.Offer(Turn, State == DraftPhase.Initial);
+    bool isInit = State == DraftPhase.Initial;
+    PicksTotalForTurn = isInit ? (byte)1 : (byte)Math.Min(10, 1 + Turn.ExtraPicksPerDraft());
+    PicksRemaining = PicksTotalForTurn;
+    Cards = Match.Offer(Turn, isInit);
     if (Cards.Count == 0) { Advance(); }
     return;
    }

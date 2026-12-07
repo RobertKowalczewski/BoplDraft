@@ -31,7 +31,7 @@ $refs=@('mscorlib.dll','System.dll','System.Core.dll','netstandard.dll','Assembl
 $refs+=@((Join-Path $core 'BepInEx.dll'),(Join-Path $core '0Harmony.dll'))
 $compilerArgs=@('/nologo','/noconfig','/nostdlib+','/target:library','/optimize+','/langversion:5',('/out:'+$dll))
 foreach($r in $refs){if(-not(Test-Path -LiteralPath $r)){throw "Missing compiler reference: $r"};$compilerArgs+=('/reference:'+$r)}
-$srcFiles=@('PerkCatalog.cs','DraftConfig.cs','DraftCore.cs','DraftNet.cs','DraftUI.cs','PerkRuntime.cs','GeneralPerks.cs','WeaponPerks_Mobility.cs','WeaponPerks_Projectiles.cs','WeaponPerks_RaysAndBeams.cs','WeaponPerks_ArenaAndSpells.cs','Plugin.cs')
+$srcFiles=@('PerkCatalog.cs','DraftConfig.cs','DraftCore.cs','DraftNet.cs','DraftUI.cs','PerkRuntime.cs','GeneralPerks.cs','NegativePerks.cs','WeaponPerks_Mobility.cs','WeaponPerks_Projectiles.cs','WeaponPerks_RaysAndBeams.cs','WeaponPerks_ArenaAndSpells.cs','Plugin.cs')
 foreach($name in $srcFiles){$compilerArgs+=(Join-Path $src $name)}
 & $csc @compilerArgs 2>&1 | Tee-Object -FilePath $log -Append
 if($LASTEXITCODE -ne 0 -or -not(Test-Path -LiteralPath $dll)){throw "Mod compilation failed. No mod installed. Send $log"}

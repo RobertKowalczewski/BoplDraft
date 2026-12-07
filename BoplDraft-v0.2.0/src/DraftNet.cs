@@ -529,6 +529,8 @@ namespace BoplDraft {
     Plugin.RevealWasInitial);
    snap.SandboxMode = Plugin.SandboxMode;
    snap.SandboxNoCooldowns = Plugin.SandboxNoCooldowns;
+   snap.PicksRemaining = Plugin.PicksRemaining;
+   snap.PicksTotal = Plugin.PicksTotalForTurn;
    return snap;
   }
 
@@ -595,6 +597,9 @@ namespace BoplDraft {
    Plugin.HoveredCardIndex = snap.HoveredIndex;
    Plugin.PickedCardIndex = snap.PickedIndex;
    Plugin.RevealWasInitial = snap.RevealWasInitial;
+   Plugin.PicksRemaining = snap.PicksRemaining;
+   Plugin.PicksTotalForTurn = snap.PicksTotal;
+   if (Plugin.Match != null) Plugin.Match.AllowClientSidedCurses = true;
    if (snap.Phase == DraftPhase.Reveal && prevPhase != DraftPhase.Reveal) {
     Plugin.RevealStartedAt = Time.realtimeSinceStartup;
     Plugin.RevealEndsAt = Plugin.RevealStartedAt + DraftConfig.Settings.PickRevealSeconds;

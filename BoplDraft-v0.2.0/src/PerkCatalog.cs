@@ -3,8 +3,16 @@ using System.Collections.Generic;
 using System.Globalization;
 
 namespace BoplDraft {
- public enum Rarity { Common = 0, Rare = 1, Unique = 2 }
+ public enum Rarity { Common = 0, Rare = 1, Unique = 2, Curse = 3 }
  public enum Kind { Weapon = 0, Perk = 1 }
+ public enum CurseRewardKind {
+  None = 0,
+  ExtraPick = 1,
+  ExtraOfferSlot = 2,
+  DoubleLuck = 3,
+  RerollPerRound = 4,
+  GuaranteedRareNext = 5
+ }
 
  public sealed class WeaponDef {
   public string Id;
@@ -32,6 +40,10 @@ namespace BoplDraft {
   public double[] Values;
   public string Unit; // "%", "stage", "x", "s", "raw", etc. for display
   public string Description;
+  public bool ClientOnly;
+  public string RewardSummary;
+  public CurseRewardKind CurseReward;
+  public bool IsNegative { get { return Rarity == Rarity.Curse; } }
 
   public PerkDef(
    string id,
@@ -71,7 +83,7 @@ namespace BoplDraft {
 
   public int EffectiveMaxTier() {
    if (Rarity == Rarity.Common) return MaxTier <= 0 ? int.MaxValue : MaxTier;
-   if (Rarity == Rarity.Unique) return 1;
+   if (Rarity == Rarity.Unique || Rarity == Rarity.Curse) return 1;
    return MaxTier <= 0 ? 3 : MaxTier;
   }
 
@@ -83,11 +95,11 @@ namespace BoplDraft {
   // Value at a given 1-based tier level.
   // Common: additive (Val(0) * level).
   // Rare: if Val(1) or Val(2) is nonzero, uses tier table Values[min(level,3)-1]; else additive Val(0)*level.
-  // Unique: Val(0).
+  // Unique / Curse: Val(0).
   public double ValueAtLevel(int level) {
    if (level <= 0) return 0.0;
    if (Rarity == Rarity.Common) return Values[0] * level;
-   if (Rarity == Rarity.Unique) return Values[0];
+   if (Rarity == Rarity.Unique || Rarity == Rarity.Curse) return Values[0];
    if (Math.Abs(Values[1]) > 1e-9 || Math.Abs(Values[2]) > 1e-9) {
     int idx = level - 1;
     if (idx < 0) idx = 0;
@@ -99,7 +111,7 @@ namespace BoplDraft {
 
   public string FormatTierSummary(int currentLevel) {
    int next = currentLevel + 1;
-   if (Rarity == Rarity.Unique) {
+   if (Rarity == Rarity.Unique || Rarity == Rarity.Curse) {
     return Description;
    }
    if (Unit == "%") {
@@ -132,7 +144,7 @@ namespace BoplDraft {
   }
 
   public string FormatActiveSummary(int level) {
-   if (level <= 0 || Rarity == Rarity.Unique) return Description;
+   if (level <= 0 || Rarity == Rarity.Unique || Rarity == Rarity.Curse) return Description;
    double cur = ValueAtLevel(level);
    if (Unit == "%") return Description + " (" + Signed(cur) + "%)";
    if (Unit == "stage") return Description + " (" + Signed(cur) + " stage" + (Math.Abs(cur) == 1.0 ? "" : "s") + ")";
@@ -214,12 +226,20 @@ namespace BoplDraft {
   static void U(string id, string name, string w, string desc) {
    Add(id, name, w, Rarity.Unique, desc, 1, 0, 0, "", null);
   }
+  static void Neg(string id, string name, string desc, string rewardSummary, CurseRewardKind rewardKind, bool clientOnly, double v1, string unit) {
+   var p = new PerkDef(id, name, null, Rarity.Curse, desc, v1, 0, 0, unit, null);
+   p.ClientOnly = clientOnly;
+   p.RewardSummary = rewardSummary ?? "";
+   p.CurseReward = rewardKind;
+   Perks.Add(p);
+   ById[p.Id] = p;
+  }
 
   static void BuildCatalog() {
    Perks.Clear();
    ById.Clear();
 
-   // ==================== GENERAL PERKS (11) ====================
+   // ==================== GENERAL PERKS (12) ====================
    C("gen_move_speed", "Swift Slime", null, "Movement speed", 15, "%");
    C("gen_jump_height", "Springy Slime", null, "Jump height", 15, "%");
    C("gen_low_gravity", "Moon Boots", null, "Lower gravity", -15, "%");
@@ -231,6 +251,7 @@ namespace BoplDraft {
    R("gen_less_slot", "Focused Loadout", null, "-1 weapon slot (right to left), -50% cooldowns per tier", -50, -100, -150, "%");
    U("gen_scavenger", "Scavenger", null, "Getting a kill immediately resets all weapon cooldowns");
    R("gen_fast_anim", "Swift Hands", null, "Shorter ability animations (does not affect charging)", -25, -50, -100, "%");
+   R("gen_dark_pact", "Dark Temptation", null, "Increases chance of a Devil's Bargain appearing each round", 20, 40, 60, "%");
 
    // ==================== 1. DASH (10) ====================
    C("dash_cd", "Dash Cooldown", "Dash", "Lower Dash cooldown", -20, "%");
@@ -528,6 +549,20 @@ namespace BoplDraft {
    C("magnet_range", "Long Reach", "Magnet Gun", "Magnet pull range", 25, "%");
    U("magnet_ripper", "Platform Ripper", "Magnet Gun", "Can pull & fling small platforms/boulders at double force", 100, "%", null);
    R("magnet_supercharge", "Supercharge Catch", "Magnet Gun", "Caught & fired projectiles grow +1/+2/+3 stages & +50% speed", 1, 2, 3, "stage");
+
+   // ==================== DEVIL'S BARGAINS / NEGATIVE PERKS (12) ====================
+   Neg("neg_echolocation", "Echolocation", "You see only sonar points where rays hit terrain, projectiles, and players", "Select +1 additional perk from available cards each draft", CurseRewardKind.ExtraPick, true, 1, "");
+   Neg("neg_flashlight", "Tunnel Vision", "Screen is dark except a flashlight cone aimed toward your cursor", "+1 extra perk choice shown each draft", CurseRewardKind.ExtraOfferSlot, true, 1, "");
+   Neg("neg_open_book", "Open Book", "A bright laser shows your aim to enemies & your exact cooldowns float above you", "2x chance of Rare & Unique perks", CurseRewardKind.DoubleLuck, false, 1, "");
+   Neg("neg_butter_slime", "Butter Slime", "Very low friction - slide with momentum and struggle to brake on platforms", "+1 reroll every round", CurseRewardKind.RerollPerRound, false, 1, "");
+   Neg("neg_hot_feet", "Hot Feet", "Staying still on a surface for >1.5s launches you upward in smoke", "2x chance of Rare & Unique perks", CurseRewardKind.DoubleLuck, false, 1.5, "s");
+   Neg("neg_pogo", "Pogo Bopl", "Touching any surface automatically bounces you into a short hop", "1 guaranteed Rare/Unique card on your next draft", CurseRewardKind.GuaranteedRareNext, false, 1, "");
+   Neg("neg_proj_magnet", "Projectile Magnet", "Enemy projectiles and items within medium range curve gently toward you", "+1 extra perk choice shown each draft", CurseRewardKind.ExtraOfferSlot, false, 1, "");
+   Neg("neg_overheated", "Overheated", "Any ability sitting off-cooldown for >3s automatically fires in your aim direction", "+1 reroll every round", CurseRewardKind.RerollPerRound, false, 3.0, "s");
+   Neg("neg_no_repeat", "Variety Act", "Cannot use the same ability twice in a row", "2x chance of Rare & Unique perks", CurseRewardKind.DoubleLuck, false, 1, "");
+   Neg("neg_shuffled_deck", "Shuffled Deck", "Every 10s, your 3 abilities randomly scramble across buttons 1/2/3", "Select +1 additional perk from available cards each draft", CurseRewardKind.ExtraPick, false, 10.0, "s");
+   Neg("neg_ticking_fuse", "Ticking Fuse", "A 20s bomb ticks above your head - get a kill or win before 0 or explode", "+1 extra perk choice shown each draft", CurseRewardKind.ExtraOfferSlot, false, 20.0, "s");
+   Neg("neg_phantom_clone", "Phantom Clone", "A hallucination clone of a random player roams & shoots on your screen (killable)", "Select +1 additional perk from available cards each draft", CurseRewardKind.ExtraPick, true, 1, "");
   }
 
   public static PerkDef Perk(string id) {

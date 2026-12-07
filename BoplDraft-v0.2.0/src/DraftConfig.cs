@@ -24,12 +24,16 @@ namespace BoplDraft {
   // Offer count & reveal timing
   public int OfferCount = 3;
   public float PickRevealSeconds = 1.15f;
+  // Devil's Bargain (Negative Perks) settings
+  public double DevilsBargainBaseChance = 15.0;
+  public int DevilsBargainDuration = 6;
 
   public void ResetDefaults() {
    Weight3W_Common = 77.0; Weight3W_Rare = 4.0; Weight3W_Unique = 4.0; Weight3W_Weapon = 15.0;
    WeightLt3W_Common = 72.5; WeightLt3W_Rare = 3.75; WeightLt3W_Unique = 3.75; WeightLt3W_Weapon = 20.0;
    StartingRerolls = 1; LossesPerReroll = 2; MaxRerolls = 5;
    OfferCount = 3; PickRevealSeconds = 1.15f;
+   DevilsBargainBaseChance = 15.0; DevilsBargainDuration = 6;
   }
  }
 
@@ -101,13 +105,17 @@ namespace BoplDraft {
    sb.AppendLine("# Draft UI options");
    sb.AppendLine("OfferCount = " + Settings.OfferCount.ToString(Inv));
    sb.AppendLine("PickRevealSeconds = " + FmtNum(Settings.PickRevealSeconds) + "s");
+   sb.AppendLine();
+   sb.AppendLine("# Devil's Bargain (Negative Perks)");
+   sb.AppendLine("DevilsBargainBaseChance = " + FmtNum(Settings.DevilsBargainBaseChance) + "%");
+   sb.AppendLine("DevilsBargainDuration = " + Settings.DevilsBargainDuration.ToString(Inv));
 
-   // Group perks in catalog order by category: General first, then each ability
+   // Group perks in catalog order by category: General first, then each ability, then Devil's Bargains
    var sectionOrder = new List<string>();
    var bySection = new Dictionary<string, List<PerkDef>>(StringComparer.OrdinalIgnoreCase);
    for (int i = 0; i < Catalog.Perks.Count; i++) {
     var p = Catalog.Perks[i];
-    string sec = String.IsNullOrEmpty(p.Weapon) ? "General" : p.Weapon;
+    string sec = p.Rarity == Rarity.Curse ? "Devil's Bargains" : (String.IsNullOrEmpty(p.Weapon) ? "General" : p.Weapon);
     List<PerkDef> list;
     if (!bySection.TryGetValue(sec, out list)) {
      list = new List<PerkDef>();
@@ -163,6 +171,11 @@ namespace BoplDraft {
     if (p.Unit == "deg/s") return "degrees per second at Tier 1 / 2 / 3";
     return "value at Tier 1 / 2 / 3";
    }
+   if (p.Rarity == Rarity.Curse) {
+    if (IsToggleOnlyUnique(p)) return "devil's bargain curse";
+    if (p.Unit == "s") return "curse timer in seconds";
+    return "devil's bargain curse";
+   }
    // Unique
    if (IsToggleOnlyUnique(p)) return "toggle only";
    if (p.Unit == "%") return "percent value";
@@ -175,7 +188,7 @@ namespace BoplDraft {
   }
 
   static bool IsToggleOnlyUnique(PerkDef p) {
-   return p.Rarity == Rarity.Unique &&
+   return (p.Rarity == Rarity.Unique || p.Rarity == Rarity.Curse) &&
     String.IsNullOrEmpty(p.Unit) &&
     Math.Abs(p.Values[0] - 1.0) < 1e-6 &&
     Math.Abs(p.Values[1]) < 1e-6 &&
@@ -329,6 +342,8 @@ namespace BoplDraft {
    if (String.Equals(key, "MaxRerolls", StringComparison.OrdinalIgnoreCase) && TryInt(rawVal, out iv)) { Settings.MaxRerolls = Math.Max(0, Math.Min(50, iv)); return true; }
    if (String.Equals(key, "OfferCount", StringComparison.OrdinalIgnoreCase) && TryInt(rawVal, out iv)) { Settings.OfferCount = Math.Max(2, Math.Min(4, iv)); return true; }
    if (String.Equals(key, "PickRevealSeconds", StringComparison.OrdinalIgnoreCase) && TryNumeric(rawVal, out dv)) { Settings.PickRevealSeconds = (float)Math.Max(0.2, Math.Min(4.0, dv)); return true; }
+   if (String.Equals(key, "DevilsBargainBaseChance", StringComparison.OrdinalIgnoreCase) && TryNumeric(rawVal, out dv)) { Settings.DevilsBargainBaseChance = Math.Max(0.0, Math.Min(100.0, dv)); return true; }
+   if (String.Equals(key, "DevilsBargainDuration", StringComparison.OrdinalIgnoreCase) && TryInt(rawVal, out iv)) { Settings.DevilsBargainDuration = Math.Max(1, Math.Min(30, iv)); return true; }
    return false;
   }
 
@@ -376,7 +391,7 @@ namespace BoplDraft {
    }
    if (hasMaxTier) {
     p.MaxTier = maxTierInfinite
-     ? (p.Rarity == Rarity.Common ? int.MaxValue : (p.Rarity == Rarity.Unique ? 1 : 3))
+     ? (p.Rarity == Rarity.Common ? int.MaxValue : ((p.Rarity == Rarity.Unique || p.Rarity == Rarity.Curse) ? 1 : 3))
      : parsedMaxTier;
    }
    return any;
@@ -462,6 +477,8 @@ namespace BoplDraft {
     w.Write((byte)Settings.MaxRerolls);
     w.Write((byte)Settings.OfferCount);
     w.Write(Settings.PickRevealSeconds);
+    w.Write((float)Settings.DevilsBargainBaseChance);
+    w.Write((byte)Math.Max(1, Math.Min(30, Settings.DevilsBargainDuration)));
     var diffs = new List<int>();
     for (int i = 0; i < Catalog.Perks.Count; i++) {
      var p = Catalog.Perks[i];
@@ -506,6 +523,8 @@ namespace BoplDraft {
     Settings.MaxRerolls = r.ReadByte();
     Settings.OfferCount = Math.Max(2, Math.Min(4, (int)r.ReadByte()));
     Settings.PickRevealSeconds = r.ReadSingle();
+    Settings.DevilsBargainBaseChance = r.ReadSingle();
+    Settings.DevilsBargainDuration = Math.Max(1, (int)r.ReadByte());
     int count = r.ReadUInt16();
     for (int i = 0; i < count; i++) {
      int idx = r.ReadUInt16();
@@ -555,6 +574,7 @@ namespace BoplDraft {
    if (u == "common" || u == "c") { rar = Rarity.Common; return true; }
    if (u == "rare" || u == "r") { rar = Rarity.Rare; return true; }
    if (u == "unique" || u == "u") { rar = Rarity.Unique; return true; }
+   if (u == "curse" || u == "neg" || u == "negative" || u == "bargain") { rar = Rarity.Curse; return true; }
    rar = Rarity.Common; return false;
   }
  }
@@ -609,6 +629,12 @@ namespace BoplDraft {
     sb.Append("|Stats:").Append(b.PerksPicked).Append(',').Append(b.RerollsUsed).Append(',').Append(b.SkipsUsed).Append(',').Append(b.WeaponsPicked);
     sb.Append("|Weapons:").Append(weps);
     sb.Append("|Perks:").Append(perks);
+    var cursePairs = new List<string>();
+    foreach (var ck in b.CurseRounds.OrderBy(x => x.Key, StringComparer.Ordinal)) {
+     if (ck.Value > 0 && b.Level(ck.Key) > 0) cursePairs.Add(ck.Key + ":" + ck.Value);
+    }
+    if (cursePairs.Count > 0) sb.Append("|Curses:").Append(String.Join(",", cursePairs.ToArray()));
+    if (b.PendingGuaranteedRare) sb.Append("|GuarRare:1");
     sb.AppendLine();
    }
    return sb.ToString();
@@ -688,6 +714,18 @@ namespace BoplDraft {
           }
          }
         }
+       } else if (sk == "curses" && sv.Length > 0) {
+        string[] cs = sv.Split(',');
+        for (int j = 0; j < cs.Length; j++) {
+         string[] ckv = cs[j].Split(':');
+         int rem;
+         if (ckv.Length == 2 && int.TryParse(ckv[1].Trim(), out rem) && rem > 0) {
+          string cidStr = ckv[0].Trim();
+          if (Catalog.Perk(cidStr) != null) bs.CurseRounds[cidStr] = rem;
+         }
+        }
+       } else if (sk == "guarrare") {
+        bs.PendingGuaranteedRare = sv == "1" || sv.Equals("true", StringComparison.OrdinalIgnoreCase);
        }
       }
       data.Builds.Add(bs);

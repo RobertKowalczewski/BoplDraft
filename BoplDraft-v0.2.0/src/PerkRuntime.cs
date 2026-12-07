@@ -499,6 +499,7 @@ namespace BoplDraft {
    SuppressBlackHoleEcho = false;
    SuppressSelfExplosionRecursion = false;
    CurrentGrenadeRecursionDepth = 0;
+   NegativePerks.ResetRound();
   }
 
   public static Build EffectiveBuild(int playerId) {
@@ -927,6 +928,11 @@ namespace BoplDraft {
    TickWinchZips(dt);
    TickTectonicPlatforms(dt);
    WeaponPerks_ArenaAndSpells.TickArenaPerks(dt);
+   NegativePerks.TickSimulation(dt);
+  }
+
+  public static void RenderInGameCurseOverlays() {
+   NegativePerks.RenderInGameOverlays();
   }
 
   static void TickReviveGraceInvuln(Fix dt) {

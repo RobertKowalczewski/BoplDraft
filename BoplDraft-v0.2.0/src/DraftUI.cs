@@ -14,10 +14,14 @@ namespace BoplDraft {
   static readonly Color Mint = new Color32(133, 238, 189, 255);
   static readonly Color Coral = new Color32(255, 146, 128, 255);
   static readonly Color Gold = new Color32(255, 202, 105, 255);
+  static readonly Color CursePurple = new Color32(198, 92, 255, 255);
+  static readonly Color CurseCrimson = new Color32(255, 68, 128, 255);
+  static readonly Color CurseBg = new Color32(28, 11, 42, 255);
   static readonly Color[] RarityColors = {
    new Color32(181, 196, 211, 255), // Common
    new Color32(142, 152, 255, 255), // Rare
-   new Color32(255, 202, 105, 255)  // Unique
+   new Color32(255, 202, 105, 255), // Unique
+   new Color32(198, 92, 255, 255)   // Curse (Devil's Bargain)
   };
   static readonly Color[] FallbackTeamColors = {
    new Color32(84, 168, 255, 255),
@@ -45,7 +49,8 @@ namespace BoplDraft {
 
   GUIStyle title, subtitle, label, small, center, body, button, selected;
   Texture2D white, backdrop, roundedTexture, pillTexture, tinyPillTexture;
-  Texture2D circleBorderTex, circleFillTex;
+  Texture2D circleBorderTex, circleFillTex, flameBlobTex, devilEmblemTex;
+  Texture2D boplBrowsTex, boplRedEyesTex, boplHornsTex;
   GUIStyle roundedStyle, pillStyle, tinyPillStyle;
   readonly Dictionary<string, GUIStyle> textStyles = new Dictionary<string, GUIStyle>();
 
@@ -71,6 +76,11 @@ namespace BoplDraft {
    DestroyTex(backdrop);
    DestroyTex(circleBorderTex);
    DestroyTex(circleFillTex);
+   DestroyTex(flameBlobTex);
+   DestroyTex(devilEmblemTex);
+   DestroyTex(boplBrowsTex);
+   DestroyTex(boplRedEyesTex);
+   DestroyTex(boplHornsTex);
    Plugin.Diagnostic("Draft UI destroyed");
   }
 
@@ -100,6 +110,7 @@ namespace BoplDraft {
    try {
     if (!HasTicked) { HasTicked = true; Plugin.Diagnostic("Draft UI Update reached; frame=" + Time.frameCount); }
     DraftNet.Tick();
+    NegativePerks.UpdateClientVisuals();
     if (pending != null) { var action = pending; pending = null; action(); lastNav = Time.realtimeSinceStartup; return; }
     var k = Keyboard.current;
     bool toggle = k != null && k.f8Key.wasPressedThisFrame;
@@ -158,6 +169,11 @@ namespace BoplDraft {
        if (k.digit2Key.wasPressedThisFrame && Plugin.Cards.Count >= 2) { focus = 1; choose = true; }
        if (k.digit3Key.wasPressedThisFrame && Plugin.Cards.Count >= 3) { focus = 2; choose = true; }
        if (k.digit4Key.wasPressedThisFrame && Plugin.Cards.Count >= 4) { focus = 3; choose = true; }
+       if (k.digit5Key.wasPressedThisFrame && Plugin.Cards.Count >= 5) { focus = 4; choose = true; }
+       if (k.digit6Key.wasPressedThisFrame && Plugin.Cards.Count >= 6) { focus = 5; choose = true; }
+       if (k.digit7Key.wasPressedThisFrame && Plugin.Cards.Count >= 7) { focus = 6; choose = true; }
+       if (k.digit8Key.wasPressedThisFrame && Plugin.Cards.Count >= 8) { focus = 7; choose = true; }
+       if (k.digit9Key.wasPressedThisFrame && Plugin.Cards.Count >= 9) { focus = 8; choose = true; }
       }
      }
     }
@@ -336,6 +352,148 @@ namespace BoplDraft {
    }
    ApplyMask(circleBorderTex, borderPx);
    ApplyMask(circleFillTex, fillPx);
+   BuildDevilTextures();
+  }
+
+  void BuildDevilTextures() {
+   const int fn = 48;
+   flameBlobTex = new Texture2D(fn, fn, TextureFormat.RGBA32, false);
+   var fpx = new Color[fn * fn];
+   for (int y = 0; y < fn; y++) {
+    float ny = ((y + 0.5f) / fn) * 2f - 1f;
+    for (int x = 0; x < fn; x++) {
+     float nx = ((x + 0.5f) / fn) * 2f - 1f;
+     float taper = Mathf.Lerp(1.05f, 0.35f, (ny + 1f) * 0.5f);
+     float dx = nx / Mathf.Max(0.2f, taper);
+     float dy = (ny + 0.12f) * 0.92f;
+     float d = Mathf.Sqrt(dx * dx + dy * dy);
+     float a = Mathf.Pow(Mathf.Clamp01(1f - d), 1.85f);
+     fpx[y * fn + x] = new Color(1f, 1f, 1f, a);
+    }
+   }
+   ApplyMask(flameBlobTex, fpx);
+
+   const int n = 64;
+   boplBrowsTex = new Texture2D(n, n, TextureFormat.RGBA32, false);
+   boplRedEyesTex = new Texture2D(n, n, TextureFormat.RGBA32, false);
+   boplHornsTex = new Texture2D(n, n, TextureFormat.RGBA32, false);
+   var bPx = new Color[n * n];
+   var ePx = new Color[n * n];
+   var hPx = new Color[n * n];
+   for (int y = 0; y < n; y++) {
+    float ny = ((y + 0.5f) / n) * 2f - 1f;
+    for (int x = 0; x < n; x++) {
+     float nx = ((x + 0.5f) / n) * 2f - 1f;
+     int idx = y * n + x;
+     float ax = Mathf.Abs(nx);
+     float browLine = 0.08f + (ax - 0.12f) * 0.62f;
+     if (ax >= 0.08f && ax <= 0.48f && Mathf.Abs(ny - browLine) < 0.075f) {
+      bPx[idx] = new Color(0.08f, 0.02f, 0.10f, 0.95f);
+     }
+     float le = Mathf.Sqrt((nx + 0.24f) * (nx + 0.24f) * 1.4f + (ny + 0.04f) * (ny + 0.04f) * 1.8f);
+     float re = Mathf.Sqrt((nx - 0.24f) * (nx - 0.24f) * 1.4f + (ny + 0.04f) * (ny + 0.04f) * 1.8f);
+     float ed = Mathf.Min(le, re);
+     if (ed < 0.24f) {
+      float core = Mathf.Clamp01((0.15f - ed) / 0.05f);
+      float glow = Mathf.Clamp01((0.24f - ed) / 0.11f) * 0.55f;
+      ePx[idx] = new Color(1f, 0.12f + 0.35f * core, 0.16f, Mathf.Max(core, glow));
+     }
+     if (ny > 0.38f && ax > 0.28f && ax < 0.94f) {
+      float t = Mathf.Clamp01((ny - 0.38f) / 0.58f);
+      float centerX = 0.44f + t * 0.30f + t * t * 0.12f;
+      float halfW = Mathf.Lerp(0.18f, 0.025f, t);
+      float hd = Mathf.Abs(ax - centerX) / Mathf.Max(0.01f, halfW);
+      if (hd < 1.15f) {
+       float aa = Mathf.Clamp01((1.15f - hd) / 0.25f);
+       Color hc = Color.Lerp(new Color(0.32f, 0.06f, 0.45f, 1f), new Color(0.95f, 0.22f, 0.48f, 1f), t);
+       hc.a = aa;
+       hPx[idx] = hc;
+      }
+     }
+    }
+   }
+   ApplyMask(boplBrowsTex, bPx);
+   ApplyMask(boplRedEyesTex, ePx);
+   ApplyMask(boplHornsTex, hPx);
+
+   const int dn = 96;
+   devilEmblemTex = new Texture2D(dn, dn, TextureFormat.RGBA32, false);
+   var dPx = new Color[dn * dn];
+   for (int y = 0; y < dn; y++) {
+    float ny = ((y + 0.5f) / dn) * 2f - 1f;
+    for (int x = 0; x < dn; x++) {
+     float nx = ((x + 0.5f) / dn) * 2f - 1f;
+     float ax = Mathf.Abs(nx);
+     int idx = y * dn + x;
+     Color c = new Color(0f, 0f, 0f, 0f);
+     if (ny > 0.22f && ax > 0.24f && ax < 0.92f) {
+      float t = Mathf.Clamp01((ny - 0.22f) / 0.72f);
+      float cx = 0.40f + t * 0.28f + t * t * 0.14f;
+      float hw = Mathf.Lerp(0.19f, 0.02f, t);
+      float hd = Mathf.Abs(ax - cx) / Mathf.Max(0.01f, hw);
+      if (hd < 1.12f) {
+       float a = Mathf.Clamp01((1.12f - hd) / 0.22f);
+       c = Color.Lerp(new Color(0.28f, 0.05f, 0.42f, a), new Color(0.92f, 0.28f, 0.62f, a), t);
+      }
+     }
+     float headDist = Mathf.Sqrt(nx * nx * 1.15f + (ny + 0.14f) * (ny + 0.14f) * 1.25f);
+     if (headDist < 0.62f) {
+      float a = Mathf.Clamp01((0.62f - headDist) / 0.05f);
+      Color bodyC = Color.Lerp(new Color(0.46f, 0.12f, 0.68f, a), new Color(0.18f, 0.04f, 0.28f, a), headDist / 0.62f);
+      if (headDist > 0.53f) bodyC = Color.Lerp(bodyC, new Color(0.82f, 0.36f, 1f, a), 0.65f);
+      c = bodyC;
+     }
+     float eyeY = ny + 0.10f - (ax - 0.22f) * 0.35f;
+     float eyeDist = Mathf.Sqrt((ax - 0.22f) * (ax - 0.22f) * 3.2f + eyeY * eyeY * 5.2f);
+     if (ax > 0.06f && eyeDist < 0.26f) {
+      float ea = Mathf.Clamp01((0.26f - eyeDist) / 0.08f);
+      Color ec = Color.Lerp(new Color(1f, 0.18f, 0.32f, 1f), new Color(1f, 0.88f, 0.45f, 1f), Mathf.Clamp01(1f - eyeDist * 4.5f));
+      c = Color.Lerp(c, ec, ea);
+      c.a = Mathf.Max(c.a, ea);
+     }
+     float grinY = ny + 0.36f - ax * ax * 0.65f;
+     if (ax < 0.30f && Mathf.Abs(grinY) < 0.045f) {
+      float ga = Mathf.Clamp01((0.045f - Mathf.Abs(grinY)) / 0.02f);
+      c = Color.Lerp(c, new Color(1f, 0.58f, 0.85f, 1f), ga);
+     }
+     dPx[idx] = c;
+    }
+   }
+   ApplyMask(devilEmblemTex, dPx);
+  }
+
+  void DrawPurpleFlames(Rect r, float dimAlpha) {
+   if (Event.current.type != EventType.Repaint || flameBlobTex == null) return;
+   float t = Time.realtimeSinceStartup;
+   var old = GUI.color;
+   Round(new Rect(r.x - 9, r.y - 9, r.width + 18, r.height + 18), Alpha(CursePurple, (0.18f + 0.08f * Mathf.Sin(t * 5.5f)) * dimAlpha));
+   int topFlames = Math.Max(6, (int)(r.width / 26f));
+   for (int f = 0; f < topFlames; f++) {
+    float u = (f + 0.5f) / topFlames;
+    float wave = Mathf.Sin(t * (5.2f + (f % 3) * 1.4f) + f * 1.7f);
+    float wave2 = Mathf.Cos(t * (7.1f + (f % 4) * 0.9f) + f * 2.3f);
+    float fw = 26f + 12f * (0.5f + 0.5f * wave2);
+    float fh = 30f + 18f * (0.5f + 0.5f * wave);
+    float fx = r.x + u * r.width - fw * 0.5f + wave2 * 4f;
+    float fy = r.y - fh * 0.66f - Mathf.Abs(wave) * 5f;
+    Color fc = Color.Lerp(new Color(0.56f, 0.14f, 0.96f, 0.72f * dimAlpha), new Color(1f, 0.28f, 0.68f, 0.68f * dimAlpha), 0.5f + 0.5f * wave);
+    GUI.color = fc;
+    GUI.DrawTexture(new Rect(fx, fy, fw, fh), flameBlobTex);
+    GUI.color = new Color(0.92f, 0.64f, 1f, 0.50f * dimAlpha);
+    GUI.DrawTexture(new Rect(fx + fw * 0.24f, fy + fh * 0.34f, fw * 0.52f, fh * 0.54f), flameBlobTex);
+   }
+   int sideFlames = Math.Max(4, (int)(r.height / 54f));
+   for (int s = 0; s < sideFlames; s++) {
+    float v = (s + 0.4f) / sideFlames;
+    float wL = Mathf.Sin(t * 6.0f + s * 2.1f);
+    float wR = Mathf.Cos(t * 5.7f + s * 2.5f);
+    float szL = 20f + 10f * (0.5f + 0.5f * wL);
+    float szR = 20f + 10f * (0.5f + 0.5f * wR);
+    GUI.color = new Color(0.66f, 0.16f, 0.98f, 0.52f * dimAlpha);
+    GUI.DrawTexture(new Rect(r.x - szL * 0.58f, r.y + v * r.height - szL * 0.5f, szL, szL * 1.25f), flameBlobTex);
+    GUI.DrawTexture(new Rect(r.xMax - szR * 0.42f, r.y + v * r.height - szR * 0.5f, szR, szR * 1.25f), flameBlobTex);
+   }
+   GUI.color = old;
   }
 
   static void ApplyMask(Texture2D tex, Color[] px) {
@@ -446,10 +604,27 @@ namespace BoplDraft {
    Color mainCol, shadowCol, reflCol;
    GetPlayerSlimeColors(playerId, out mainCol, out shadowCol, out reflCol);
    var old = GUI.color;
+   int curses = 0;
+   if (Plugin.Match != null) {
+    Build mb;
+    if (Plugin.Match.Builds.TryGetValue(playerId, out mb) && mb != null) curses = mb.ActiveCurseCount();
+   }
+   if (curses >= 3 && boplHornsTex != null) {
+    GUI.color = Color.white;
+    GUI.DrawTexture(new Rect(r.x - r.width * 0.12f, r.y - r.height * 0.22f, r.width * 1.24f, r.height * 1.15f), boplHornsTex);
+   }
    GUI.color = Color.white;
    GUI.DrawTexture(r, circleBorderTex);
    GUI.color = mainCol;
    GUI.DrawTexture(r, circleFillTex);
+   if (curses >= 2 && boplRedEyesTex != null) {
+    GUI.color = Color.white;
+    GUI.DrawTexture(r, boplRedEyesTex);
+   }
+   if (curses >= 1 && boplBrowsTex != null) {
+    GUI.color = Color.white;
+    GUI.DrawTexture(r, boplBrowsTex);
+   }
    GUI.color = old;
   }
 
@@ -585,6 +760,13 @@ namespace BoplDraft {
      }
      // Zero buttons or HUD clutter while a round is actively playing; TAB = Builds/Scores, F9 = Sandbox Editor!
      if (Plugin.Active && Plugin.Match != null) {
+      if (Plugin.State == DraftPhase.Fighting) {
+       GUI.matrix = before;
+       GUI.depth = -200;
+       PerkRuntime.RenderInGameCurseOverlays();
+       GUI.matrix = Matrix4x4.TRS(new Vector3((Screen.width - 1280 * scale) / 2, (Screen.height - 720 * scale) / 2, 0), Quaternion.identity, new Vector3(scale, scale, 1));
+       GUI.depth = -1000;
+      }
       if (sandboxEditor && Plugin.SandboxMode) SandboxEditor();
       else if (inspector) Inspect();
       MarkRendered();
@@ -718,15 +900,25 @@ namespace BoplDraft {
 
    string headline;
    if (isReveal) headline = playerName + " CHOSE A CARD!";
-   else if (canAct) headline = Plugin.State == DraftPhase.Initial ? "Choose your starting weapon" : (Plugin.Replacement != null ? "Replace a weapon" : "Choose your next card");
-   else headline = "Spectating " + playerName + "...";
-   TextAt(new Rect(306, 95, 580, 30), headline, Text(24, isReveal ? Mint : (canAct ? White : Gold), TextAnchor.MiddleLeft, true));
+   else if (canAct) {
+    if (Plugin.State == DraftPhase.Initial) headline = "Choose your starting weapon";
+    else if (Plugin.Replacement != null) headline = "Replace a weapon";
+    else if (Plugin.PicksTotalForTurn > 1) headline = "Pick " + (Plugin.PicksTotalForTurn - Plugin.PicksRemaining + 1) + " of " + Plugin.PicksTotalForTurn + " cards";
+    else headline = "Choose your next card";
+   } else headline = "Spectating " + playerName + "...";
+   TextAt(new Rect(306, 95, 580, 30), headline, Text(24, isReveal ? Mint : (Plugin.PicksTotalForTurn > 1 && canAct ? CursePurple : (canAct ? White : Gold)), TextAnchor.MiddleLeft, true));
 
    string sub;
-   if (isReveal) sub = "Locking in choice...";
-   else if (canAct) sub = Plugin.State == DraftPhase.Initial ? "Pick 1 starting weapon. Build your perks every round you lose." : "Common: infinite tiers  |  Rare: 3 tiers  |  Unique: 1 tier";
-   else sub = "Live spectator view  |  Press TAB to inspect builds";
-   TextAt(new Rect(308, 127, 600, 20), sub, small);
+   if (isReveal) sub = Plugin.PicksRemaining > 1 ? "Locking in pick - next pick coming up..." : "Locking in choice...";
+   else if (canAct) {
+    if (Plugin.State == DraftPhase.Initial) sub = "Pick 1 starting weapon. Build your perks every round you lose.";
+    else {
+     int activeCurses = b.ActiveCurseCount();
+     string extraInfo = b.PendingGuaranteedRare ? "  |  GUARANTEED RARE/UNIQUE!" : (activeCurses > 0 ? ("  |  " + activeCurses + " DEVIL'S BARGAIN" + (activeCurses > 1 ? "S" : "") + " ACTIVE") : "");
+     sub = "Common: infinite  |  Rare: 3 tiers  |  Unique: 1 tier" + extraInfo;
+    }
+   } else sub = "Live spectator view  |  Press TAB to inspect builds";
+   TextAt(new Rect(308, 127, 630, 20), sub, Text(13, b.PendingGuaranteedRare ? Gold : (b.ActiveCurseCount() > 0 && canAct ? CursePurple : Muted), TextAnchor.MiddleLeft, b.PendingGuaranteedRare));
 
    // On Initial Draft (Round 0), allow Host to directly Load Latest Save right here!
    bool canLoadHere = Plugin.State == DraftPhase.Initial && cachedHasSave && cachedSaveRound >= 1 && (!Plugin.Online || DraftNet.IsHost);
@@ -745,9 +937,8 @@ namespace BoplDraft {
    if (canAct && Plugin.Replacement != null) { Loadout(b); return; }
 
    int count = Plugin.Cards.Count;
-   float width = count <= 3 ? 372 : 289;
-   float gap = count <= 3 ? 22 : 14;
-   float startX = (1280 - count * width - (count - 1) * gap) / 2f;
+   Rect[] cardRects = ComputeCardRects(count);
+   bool compactGrid = count >= 6;
 
    int activeCard = -1;
    if (canAct && !inspector) {
@@ -759,8 +950,7 @@ namespace BoplDraft {
     }
     int mouseCard = -1;
     for (int i = 0; i < count; i++) {
-     Rect hr = new Rect(startX + i * (width + gap), 166, width, 412);
-     if (hr.Contains(mp)) { mouseCard = i; break; }
+     if (cardRects[i].Contains(mp)) { mouseCard = i; break; }
     }
     activeCard = usingKeyboardNav ? (focus >= 0 && focus < count ? focus : -1) : mouseCard;
     if (Event.current.type == EventType.Repaint) {
@@ -771,8 +961,7 @@ namespace BoplDraft {
    }
 
    for (int i = 0; i < count; i++) {
-    Rect r = new Rect(startX + i * (width + gap), 166, width, 412);
-    DrawCard(r, Plugin.Cards[i], b, i, canAct && !inspector, isReveal, activeCard == i);
+    DrawCard(cardRects[i], Plugin.Cards[i], b, i, canAct && !inspector, isReveal, activeCard == i, compactGrid);
    }
 
    RoundBox(new Rect(36, 594, 1208, 82), Alpha(Ink, 0.90f), Alpha(Mint, 0.25f), 1.5f);
@@ -800,10 +989,10 @@ namespace BoplDraft {
     if (canSkip) {
      if (Action(new Rect(830, 608, 210, 53), "REROLL (" + b.Credits + ")  /  R", usingKeyboardNav && b.Credits > 0 && focus == rerollFocusIdx, !inspector && b.Credits > 0, Gold)) QueueUI(() => Plugin.Reroll());
      if (Action(new Rect(1050, 608, 178, 53), "SKIP PICK  /  S", usingKeyboardNav && focus == skipFocusIdx, !inspector, Coral)) QueueUI(() => Plugin.Skip());
-     TextAt(new Rect(37, 685, 1205, 25), "Mouse or arrows + Enter  |  1-3 quick select  |  R to reroll  |  S to skip  |  TAB to inspect builds", Text(14, Muted, TextAnchor.MiddleCenter));
+     TextAt(new Rect(37, 685, 1205, 25), "Mouse or arrows + Enter  |  1-" + Math.Min(9, count) + " quick select  |  R to reroll  |  S to skip  |  TAB to inspect builds", Text(14, Muted, TextAnchor.MiddleCenter));
     } else {
      if (Action(new Rect(925, 608, 303, 53), "REROLL (" + b.Credits + ")  /  R", usingKeyboardNav && focus == rerollFocusIdx, !inspector && b.Credits > 0, Gold)) QueueUI(() => Plugin.Reroll());
-     TextAt(new Rect(37, 685, 1205, 25), "Mouse or arrows + Enter  |  1-3 quick select  |  R to reroll  |  TAB to inspect builds", Text(14, Muted, TextAnchor.MiddleCenter));
+     TextAt(new Rect(37, 685, 1205, 25), "Mouse or arrows + Enter  |  1-" + Math.Min(9, count) + " quick select  |  R to reroll  |  TAB to inspect builds", Text(14, Muted, TextAnchor.MiddleCenter));
     }
    } else {
     if (Action(new Rect(925, 608, 303, 53), inspector ? "CLOSE BUILDS  /  TAB" : "INSPECT BUILDS  /  TAB", false, true)) inspector = !inspector;
@@ -819,10 +1008,41 @@ namespace BoplDraft {
    TextAt(new Rect(310, 336, 660, 54), String.IsNullOrEmpty(Plugin.RoundMessage) ? "Waiting for all online players to finish synchronizing." : Plugin.RoundMessage, Text(17, Muted, TextAnchor.MiddleCenter));
   }
 
-  void DrawCard(Rect baseRect, Card c, Build b, int i, bool canAct, bool isReveal, bool isLocalActive) {
+  Rect[] ComputeCardRects(int count) {
+   var rects = new Rect[Math.Max(0, count)];
+   if (count <= 0) return rects;
+   if (count <= 5) {
+    float gap = count <= 3 ? 22f : (count == 4 ? 16f : 12f);
+    float width = count <= 3 ? 372f : (count == 4 ? 286f : 230f);
+    float totalW = count * width + (count - 1) * gap;
+    float startX = (1280f - totalW) * 0.5f;
+    for (int i = 0; i < count; i++) {
+     rects[i] = new Rect(startX + i * (width + gap), 166f, width, 412f);
+    }
+    return rects;
+   }
+   int topRow = (count + 1) / 2;
+   int botRow = count - topRow;
+   float colGap = 14f;
+   float rowGap = 14f;
+   float cardH = 200f;
+   float cardW = Mathf.Min(360f, (1208f - (topRow - 1) * colGap) / topRow);
+   float topStartX = (1280f - (topRow * cardW + (topRow - 1) * colGap)) * 0.5f;
+   float botStartX = (1280f - (botRow * cardW + (botRow - 1) * colGap)) * 0.5f;
+   for (int i = 0; i < topRow; i++) {
+    rects[i] = new Rect(topStartX + i * (cardW + colGap), 164f, cardW, cardH);
+   }
+   for (int i = 0; i < botRow; i++) {
+    rects[topRow + i] = new Rect(botStartX + i * (cardW + colGap), 164f + cardH + rowGap, cardW, cardH);
+   }
+   return rects;
+  }
+
+  void DrawCard(Rect baseRect, Card c, Build b, int i, bool canAct, bool isReveal, bool isLocalActive, bool compact) {
    PerkDef p = c.Kind == Kind.Perk ? Catalog.Perk(c.Id) : null;
-   Color rarity = c.Kind == Kind.Weapon ? Mint : (p != null ? RarityColors[(int)p.Rarity] : White);
-   bool upgrade = p != null && b.Level(p.Id) > 0;
+   bool isCurse = p != null && p.IsNegative;
+   Color rarity = c.Kind == Kind.Weapon ? Mint : (p != null ? RarityColors[Math.Min(RarityColors.Length - 1, (int)p.Rarity)] : White);
+   bool upgrade = p != null && !isCurse && b.Level(p.Id) > 0;
    bool isPicked = isReveal && Plugin.PickedCardIndex == i;
    bool isOtherDimmed = isReveal && Plugin.PickedCardIndex >= 0 && Plugin.PickedCardIndex != i;
    bool isRemoteHover = !canAct && !isReveal && Plugin.HoveredCardIndex == i;
@@ -831,8 +1051,8 @@ namespace BoplDraft {
    Rect r = baseRect;
    float pulse = 0f;
    if (isPicked) {
-    float t = Mathf.Clamp01((Time.realtimeSinceStartup - Plugin.RevealStartedAt) / Mathf.Max(0.2f, DraftConfig.Settings.PickRevealSeconds));
-    float pop = Mathf.Sin(Mathf.Min(1f, t * 2.2f) * Mathf.PI * 0.5f) * 14f;
+    float t = Mathf.Clamp01((Time.realtimeSinceStartup - Plugin.RevealStartedAt) / Math.Max(0.2f, DraftConfig.Settings.PickRevealSeconds));
+    float pop = Mathf.Sin(Mathf.Min(1f, t * 2.2f) * Mathf.PI * 0.5f) * (compact ? 10f : 14f);
     pulse = 0.5f + 0.5f * Mathf.Sin(Time.realtimeSinceStartup * 14f);
     r = new Rect(baseRect.x - pop * 0.5f, baseRect.y - pop * 0.8f, baseRect.width + pop, baseRect.height + pop);
    } else if (isRemoteHover) {
@@ -846,56 +1066,124 @@ namespace BoplDraft {
    Color oldGui = GUI.color;
    if (isOtherDimmed) GUI.color = new Color(1f, 1f, 1f, dimAlpha);
 
-   Round(new Rect(r.x + 3, r.y + 7, r.width, r.height), Alpha(Color.black, 0.38f * dimAlpha));
-   Color borderCol = isPicked ? Color.Lerp(rarity, White, 0.35f + 0.35f * pulse) : (isRemoteHover ? Color.Lerp(rarity, Gold, 0.45f * pulse) : (active ? rarity : Alpha(rarity, 0.55f)));
-   RoundBox(r, CardBg, borderCol, isPicked ? 4f : 2.2f);
-   if (active) Round(new Rect(r.x + 5, r.y + 5, r.width - 10, r.height - 10), Color.Lerp(CardBg, borderCol, isPicked ? 0.22f : 0.12f));
-
-   Rect tag = new Rect(r.x + 14, r.y + 14, r.width - 28, 28);
-   Round(tag, Alpha(rarity, 0.20f));
-   string tagText = c.Kind == Kind.Weapon ? "WEAPON" : (p == null ? "PERK" : p.Rarity.ToString().ToUpperInvariant() + (upgrade ? "  /  UPGRADE" : ""));
-   if (isPicked) tagText = "CHOSEN  ·  " + tagText;
-   else if (isRemoteHover) tagText = "HOVERING  ·  " + tagText;
-   TextAt(tag, tagText, Text(13, isPicked ? White : rarity, TextAnchor.MiddleCenter, true));
-
-   Rect art = new Rect(r.x + 14, r.y + 50, r.width - 28, 100);
-   Round(art, Alpha(Ink, 0.72f));
-   Rect halo = new Rect(art.center.x - 45, art.y + 5, 90, 90);
-   Round(halo, Alpha(rarity, 0.16f));
-   if (c.Kind == Kind.Weapon) Icon(new Rect(art.center.x - 46, art.y + 6, 92, 88), c.Id);
-   else if (p != null && p.Weapon != null) Icon(new Rect(art.center.x - 46, art.y + 6, 92, 88), p.Weapon);
-   else TextAt(halo, "GEN", Text(24, rarity, TextAnchor.MiddleCenter, true));
-
-   string name = c.Kind == Kind.Weapon ? c.Id : (p != null ? p.Name : c.Id);
-   TextAt(new Rect(r.x + 14, r.y + 158, r.width - 28, 36), name, Text(22, White, TextAnchor.MiddleCenter, true));
-
-   if (c.Kind == Kind.Weapon) {
-    TextAt(new Rect(r.x + 16, r.y + 200, r.width - 32, 82), DescribeWeapon(c.Id), Text(16, White, TextAnchor.MiddleCenter));
-    Round(new Rect(r.x + 14, r.y + 292, r.width - 28, 48), Alpha(Mint, 0.12f));
-    TextAt(new Rect(r.x + 20, r.y + 296, r.width - 40, 40), b.Weapons.Count >= b.MaxWeaponSlots ? "Replace one equipped weapon" : "Add to an empty weapon slot", Text(15, Mint, TextAnchor.MiddleCenter, true));
-   } else if (p != null) {
-    int level = isPicked ? Math.Max(0, b.Level(p.Id) - 1) : b.Level(p.Id);
-    TextAt(new Rect(r.x + 16, r.y + 198, r.width - 120, 22), p.Weapon == null ? "GENERAL PERK" : p.Weapon.ToUpperInvariant(), Text(13, Muted, TextAnchor.MiddleLeft, true));
-    if (p.Rarity == Rarity.Rare) {
-     float pipX = r.xMax - 86;
-     for (int z = 0; z < 3; z++) Round(new Rect(pipX + z * 24, r.y + 203, 20, 10), z < level ? Mint : z == level ? rarity : Panel);
-    } else if (p.Rarity == Rarity.Common) {
-     TextAt(new Rect(r.xMax - 110, r.y + 198, 94, 22), "LVL " + (level + 1), Text(13, Mint, TextAnchor.MiddleRight, true));
-    } else {
-     TextAt(new Rect(r.xMax - 110, r.y + 198, 94, 22), "UNIQUE", Text(13, Gold, TextAnchor.MiddleRight, true));
-    }
-    Round(new Rect(r.x + 14, r.y + 226, r.width - 28, 120), Alpha(rarity, 0.11f));
-    TextAt(new Rect(r.x + 22, r.y + 232, r.width - 44, 108), p.FormatTierSummary(level), Text(16, White, TextAnchor.MiddleCenter));
+   if (isCurse) {
+    DrawPurpleFlames(r, dimAlpha);
    }
 
-   Rect select = new Rect(r.x + 14, r.y + 362, r.width - 28, 36);
-   Round(select, isPicked ? Mint : (active ? rarity : Alpha(rarity, 0.18f)));
-   string btnText;
-   if (isPicked) btnText = "LOCKED IN!";
-   else if (isRemoteHover) btnText = "HOVERING";
-   else if (!canAct) btnText = "SPECTATING";
-   else btnText = (upgrade ? "UPGRADE  /  " : "CHOOSE  /  ") + (i + 1);
-   TextAt(select, btnText, Text(15, (active || isPicked) ? Ink : rarity, TextAnchor.MiddleCenter, true));
+   Round(new Rect(r.x + 3, r.y + 7, r.width, r.height), Alpha(Color.black, 0.38f * dimAlpha));
+   float curseFlicker = isCurse ? (0.5f + 0.5f * Mathf.Sin(Time.realtimeSinceStartup * 6.5f)) : 0f;
+   Color baseBg = isCurse ? CurseBg : CardBg;
+   Color borderCol = isPicked
+    ? Color.Lerp(rarity, White, 0.35f + 0.35f * pulse)
+    : (isCurse
+     ? Color.Lerp(CursePurple, CurseCrimson, active ? (0.25f + 0.35f * curseFlicker) : (0.18f + 0.25f * curseFlicker))
+     : (isRemoteHover ? Color.Lerp(rarity, Gold, 0.45f * pulse) : (active ? rarity : Alpha(rarity, 0.55f))));
+   RoundBox(r, baseBg, borderCol, isPicked ? 4f : (isCurse ? 2.8f : 2.2f));
+   if (active || isCurse) Round(new Rect(r.x + 5, r.y + 5, r.width - 10, r.height - 10), Color.Lerp(baseBg, borderCol, isPicked ? 0.22f : (active ? 0.14f : 0.06f)));
+
+   string name = c.Kind == Kind.Weapon ? c.Id : (p != null ? p.Name : c.Id);
+   bool narrow = r.width < 255f;
+
+   if (compact) {
+    Rect tag = new Rect(r.x + 10, r.y + 8, r.width - 20, 22);
+    Round(tag, Alpha(isCurse ? CurseCrimson : rarity, 0.22f));
+    string cTag = c.Kind == Kind.Weapon ? "WEAPON" : (isCurse ? ("DEVIL'S BARGAIN · " + DraftConfig.Settings.DevilsBargainDuration + "R") : (p != null ? p.Rarity.ToString().ToUpperInvariant() : "PERK"));
+    if (isPicked) cTag = "CHOSEN · " + cTag;
+    TextAt(tag, cTag, Text(11, isPicked ? White : (isCurse ? CurseCrimson : rarity), TextAnchor.MiddleCenter, true, false));
+
+    Rect iconBox = new Rect(r.x + 10, r.y + 36, 44, 44);
+    Round(iconBox, Alpha(Ink, 0.78f));
+    if (isCurse && devilEmblemTex != null) { GUI.DrawTexture(new Rect(iconBox.x + 2, iconBox.y + 2, 40, 40), devilEmblemTex); }
+    else if (c.Kind == Kind.Weapon) Icon(new Rect(iconBox.x + 4, iconBox.y + 4, 36, 36), c.Id);
+    else if (p != null && p.Weapon != null) Icon(new Rect(iconBox.x + 4, iconBox.y + 4, 36, 36), p.Weapon);
+    else TextAt(iconBox, "GEN", Text(13, rarity, TextAnchor.MiddleCenter, true, false));
+
+    TextAt(new Rect(r.x + 60, r.y + 36, r.width - 70, 24), name, Text(15, White, TextAnchor.MiddleLeft, true, false));
+    string subLbl = c.Kind == Kind.Weapon ? "WEAPON" : (isCurse ? "CURSE + REWARD" : (p.Weapon == null ? "GENERAL" : p.Weapon.ToUpperInvariant()));
+    TextAt(new Rect(r.x + 60, r.y + 58, r.width - 70, 18), subLbl, Text(11, isCurse ? CursePurple : Muted, TextAnchor.MiddleLeft, true, false));
+
+    Rect descBox = new Rect(r.x + 10, r.y + 84, r.width - 20, 74);
+    Round(descBox, Alpha(isCurse ? CursePurple : rarity, 0.12f));
+    if (isCurse && p != null) {
+     TextAt(new Rect(descBox.x + 6, descBox.y + 3, descBox.width - 12, 36), p.Description, Text(11, new Color(1f, 0.80f, 0.88f, 1f), TextAnchor.MiddleCenter, false, true));
+     TextAt(new Rect(descBox.x + 6, descBox.y + 40, descBox.width - 12, 30), "REWARD: " + p.RewardSummary, Text(11, Gold, TextAnchor.MiddleCenter, true, true));
+    } else if (c.Kind == Kind.Weapon) {
+     TextAt(new Rect(descBox.x + 6, descBox.y + 4, descBox.width - 12, 66), DescribeWeapon(c.Id), Text(12, White, TextAnchor.MiddleCenter, false, true));
+    } else if (p != null) {
+     int lvl = isPicked ? Math.Max(0, b.Level(p.Id) - 1) : b.Level(p.Id);
+     TextAt(new Rect(descBox.x + 6, descBox.y + 4, descBox.width - 12, 66), p.FormatTierSummary(lvl), Text(12, White, TextAnchor.MiddleCenter, false, true));
+    }
+
+    Rect selBtn = new Rect(r.x + 10, r.y + 164, r.width - 20, 28);
+    Round(selBtn, isPicked ? Mint : (active ? (isCurse ? CursePurple : rarity) : Alpha(rarity, 0.20f)));
+    string cBtn = isPicked ? "LOCKED IN!" : (!canAct ? "SPECTATING" : ((isCurse ? "ACCEPT  /  " : "CHOOSE  /  ") + (i + 1)));
+    TextAt(selBtn, cBtn, Text(12, (active || isPicked) ? Ink : rarity, TextAnchor.MiddleCenter, true, false));
+   } else {
+    Rect tag = new Rect(r.x + 12, r.y + 14, r.width - 24, 28);
+    Round(tag, Alpha(isCurse ? CurseCrimson : rarity, 0.22f));
+    string tagText = c.Kind == Kind.Weapon
+     ? "WEAPON"
+     : (isCurse
+      ? ("DEVIL'S BARGAIN  ·  " + DraftConfig.Settings.DevilsBargainDuration + "R")
+      : (p == null ? "PERK" : p.Rarity.ToString().ToUpperInvariant() + (upgrade ? "  /  UPGRADE" : "")));
+    if (isPicked) tagText = "CHOSEN  ·  " + tagText;
+    else if (isRemoteHover) tagText = "HOVERING  ·  " + tagText;
+    TextAt(tag, tagText, Text(narrow ? 11 : 13, isPicked ? White : (isCurse ? CurseCrimson : rarity), TextAnchor.MiddleCenter, true, false));
+
+    Rect art = new Rect(r.x + 12, r.y + 48, r.width - 24, isCurse ? 86 : 100);
+    Round(art, Alpha(Ink, isCurse ? 0.82f : 0.72f));
+    float haloSz = isCurse ? 78f : 90f;
+    Rect halo = new Rect(art.center.x - haloSz * 0.5f, art.y + (art.height - haloSz) * 0.5f, haloSz, haloSz);
+    Round(halo, Alpha(isCurse ? CursePurple : rarity, isCurse ? 0.24f : 0.16f));
+    if (isCurse && devilEmblemTex != null) {
+     GUI.DrawTexture(new Rect(art.center.x - 38, art.y + 5, 76, 76), devilEmblemTex);
+    } else if (c.Kind == Kind.Weapon) Icon(new Rect(art.center.x - 44, art.y + 6, 88, 86), c.Id);
+    else if (p != null && p.Weapon != null) Icon(new Rect(art.center.x - 44, art.y + 6, 88, 86), p.Weapon);
+    else TextAt(halo, "GEN", Text(24, rarity, TextAnchor.MiddleCenter, true));
+
+    float nameY = isCurse ? (r.y + 140) : (r.y + 156);
+    TextAt(new Rect(r.x + 10, nameY, r.width - 20, 34), name, Text(narrow ? 18 : 22, isCurse ? Color.Lerp(White, CursePurple, 0.22f) : White, TextAnchor.MiddleCenter, true));
+
+    if (isCurse && p != null) {
+     Rect curseBox = new Rect(r.x + 12, r.y + 178, r.width - 24, 92);
+     RoundBox(curseBox, Alpha(new Color(0.18f, 0.03f, 0.14f, 1f), 0.92f), Alpha(CurseCrimson, 0.55f), 1.3f);
+     TextAt(new Rect(curseBox.x + 8, curseBox.y + 4, curseBox.width - 16, 16), "CURSE  (" + DraftConfig.Settings.DevilsBargainDuration + " ROUNDS)", Text(10, CurseCrimson, TextAnchor.MiddleCenter, true, false));
+     TextAt(new Rect(curseBox.x + 8, curseBox.y + 20, curseBox.width - 16, 68), p.Description, Text(narrow ? 12 : 14, White, TextAnchor.MiddleCenter, false, true));
+
+     Rect rewBox = new Rect(r.x + 12, r.y + 276, r.width - 24, 78);
+     RoundBox(rewBox, Alpha(new Color(0.14f, 0.11f, 0.04f, 1f), 0.92f), Alpha(Gold, 0.65f), 1.3f);
+     TextAt(new Rect(rewBox.x + 8, rewBox.y + 4, rewBox.width - 16, 16), "REWARD", Text(10, Gold, TextAnchor.MiddleCenter, true, false));
+     TextAt(new Rect(rewBox.x + 8, rewBox.y + 20, rewBox.width - 16, 54), p.RewardSummary, Text(narrow ? 12 : 14, Mint, TextAnchor.MiddleCenter, true, true));
+    } else if (c.Kind == Kind.Weapon) {
+     TextAt(new Rect(r.x + 14, r.y + 198, r.width - 28, 84), DescribeWeapon(c.Id), Text(narrow ? 14 : 16, White, TextAnchor.MiddleCenter));
+     Round(new Rect(r.x + 12, r.y + 292, r.width - 24, 48), Alpha(Mint, 0.12f));
+     TextAt(new Rect(r.x + 16, r.y + 296, r.width - 32, 40), b.Weapons.Count >= b.MaxWeaponSlots ? "Replace one equipped weapon" : "Add to an empty weapon slot", Text(narrow ? 13 : 15, Mint, TextAnchor.MiddleCenter, true));
+    } else if (p != null) {
+     int level = isPicked ? Math.Max(0, b.Level(p.Id) - 1) : b.Level(p.Id);
+     TextAt(new Rect(r.x + 14, r.y + 196, r.width - (narrow ? 86 : 112), 22), p.Weapon == null ? "GENERAL PERK" : p.Weapon.ToUpperInvariant(), Text(narrow ? 11 : 13, Muted, TextAnchor.MiddleLeft, true, false));
+     if (p.Rarity == Rarity.Rare) {
+      float pipW = narrow ? 16f : 20f;
+      float pipStep = narrow ? 19f : 24f;
+      float pipX = r.xMax - (pipStep * 3f + 10f);
+      for (int z = 0; z < 3; z++) Round(new Rect(pipX + z * pipStep, r.y + 201, pipW, 10), z < level ? Mint : z == level ? rarity : Panel);
+     } else if (p.Rarity == Rarity.Common) {
+      TextAt(new Rect(r.xMax - 86, r.y + 196, 74, 22), "LVL " + (level + 1), Text(narrow ? 11 : 13, Mint, TextAnchor.MiddleRight, true, false));
+     } else {
+      TextAt(new Rect(r.xMax - 86, r.y + 196, 74, 22), "UNIQUE", Text(narrow ? 11 : 13, Gold, TextAnchor.MiddleRight, true, false));
+     }
+     Round(new Rect(r.x + 12, r.y + 224, r.width - 24, 126), Alpha(rarity, 0.11f));
+     TextAt(new Rect(r.x + 18, r.y + 230, r.width - 36, 114), p.FormatTierSummary(level), Text(narrow ? 14 : 16, White, TextAnchor.MiddleCenter));
+    }
+
+    Rect select = new Rect(r.x + 12, r.y + 362, r.width - 24, 36);
+    Round(select, isPicked ? Mint : (active ? (isCurse ? CursePurple : rarity) : Alpha(rarity, 0.20f)));
+    string btnText;
+    if (isPicked) btnText = "LOCKED IN!";
+    else if (isRemoteHover) btnText = "HOVERING";
+    else if (!canAct) btnText = "SPECTATING";
+    else btnText = (isCurse ? "ACCEPT  /  " : (upgrade ? "UPGRADE  /  " : "CHOOSE  /  ")) + (i + 1);
+    TextAt(select, btnText, Text(narrow ? 13 : 15, (active || isPicked) ? Ink : rarity, TextAnchor.MiddleCenter, true, false));
+   }
 
    GUI.color = oldGui;
    if (canAct && GUI.Button(r, GUIContent.none, GUIStyle.none)) QueueUI(() => Activate(i));
@@ -1378,7 +1666,7 @@ namespace BoplDraft {
      float badgeW = on ? 64f : 74f;
      float nameW = Math.Max(40f, innerW - 68f - badgeW);
      float descW = Math.Max(60f, innerW - 66f);
-     string descText = perk.FormatActiveSummary(lvl);
+     string descText = perk.IsNegative ? (perk.Description + "  |  Reward: " + perk.RewardSummary) : perk.FormatActiveSummary(lvl);
      GUIStyle nameSt = Text(14, White, TextAnchor.UpperLeft, true, true);
      GUIStyle descSt = Text(12, White, TextAnchor.UpperLeft, false, true);
      float nameH = Math.Max(20f, nameSt.CalcHeight(new GUIContent(perk.Name), nameW));
@@ -1414,14 +1702,18 @@ namespace BoplDraft {
       // Left icon box (vertically centered in dynamic row!)
       Rect iconBox = new Rect(row.x + 12, row.y + (row.height - 38f) * 0.5f, 38, 38);
       RoundBox(iconBox, Alpha(Ink, 0.88f), Alpha(effectiveCol, 0.65f), 1.4f);
-      if (perk.Weapon != null) {
+      if (perk.IsNegative && devilEmblemTex != null) {
+       GUI.DrawTexture(new Rect(iconBox.x + 3, iconBox.y + 3, 32, 32), devilEmblemTex);
+      } else if (perk.Weapon != null) {
        Icon(new Rect(iconBox.x + 3, iconBox.y + 3, 32, 32), perk.Weapon);
       } else {
        TextAt(iconBox, "GEN", Text(12, effectiveCol, TextAnchor.MiddleCenter, true, false));
       }
 
-      // Right-aligned tier pill
-      string tierText = perk.Rarity == Rarity.Unique ? "UNIQUE" : (perk.Rarity == Rarity.Rare ? ("T" + lvl + "/3") : ("LVL " + lvl));
+      // Right-aligned tier pill (or remaining rounds for Devil's Bargains!)
+      string tierText = perk.IsNegative
+       ? (b.CurseRemainingRounds(perk.Id) + "R LEFT")
+       : (perk.Rarity == Rarity.Unique ? "UNIQUE" : (perk.Rarity == Rarity.Rare ? ("T" + lvl + "/3") : ("LVL " + lvl)));
       if (!on) tierText = "DORMANT";
       float badgeW = on ? 64f : 74f;
       Rect badge = new Rect(row.xMax - badgeW - 8, row.y + 7, badgeW, 20);
@@ -1611,19 +1903,20 @@ namespace BoplDraft {
    RoundBox(rightPane, Alpha(Panel, 0.90f), Alpha(Gold, 0.35f), 1.5f);
 
    // Category Filter Chips
-   var filters = new List<string> { "EQUIPPED", "GENERAL", "ALL" };
+   var filters = new List<string> { "EQUIPPED", "GENERAL", "CURSES", "ALL" };
    for (int i = 0; i < b.Weapons.Count; i++) filters.Add(b.Weapons[i]);
    if (!filters.Contains(sandboxFilter)) sandboxFilter = "EQUIPPED";
    float fx = rightPane.x + 12f;
    for (int i = 0; i < filters.Count; i++) {
     string f = filters[i];
-    float fw = Math.Max(74f, f.Length * 8.2f + 18f);
+    float fw = Math.Max(68f, f.Length * 7.8f + 16f);
     if (fx + fw > rightPane.xMax - 12f) break;
-    if (Action(new Rect(fx, rightPane.y + 10, fw, 28), f.ToUpperInvariant(), sandboxFilter == f, true, Gold)) {
+    Color chipCol = f == "CURSES" ? CursePurple : Gold;
+    if (Action(new Rect(fx, rightPane.y + 10, fw, 28), f.ToUpperInvariant(), sandboxFilter == f, true, chipCol)) {
      sandboxFilter = f;
      sandboxPerkScroll = Vector2.zero;
     }
-    fx += fw + 6f;
+    fx += fw + 5f;
    }
 
    // Filtered Perks List
@@ -1631,8 +1924,9 @@ namespace BoplDraft {
    for (int i = 0; i < Catalog.Perks.Count; i++) {
     var pk = Catalog.Perks[i];
     if (sandboxFilter == "ALL") filtered.Add(pk);
-    else if (sandboxFilter == "GENERAL") { if (pk.Weapon == null) filtered.Add(pk); }
-    else if (sandboxFilter == "EQUIPPED") { if (pk.Weapon == null || b.Equipped(pk.Weapon)) filtered.Add(pk); }
+    else if (sandboxFilter == "CURSES") { if (pk.IsNegative) filtered.Add(pk); }
+    else if (sandboxFilter == "GENERAL") { if (pk.Weapon == null && !pk.IsNegative) filtered.Add(pk); }
+    else if (sandboxFilter == "EQUIPPED") { if ((pk.Weapon == null && !pk.IsNegative) || b.Equipped(pk.Weapon)) filtered.Add(pk); }
     else if (String.Equals(pk.Weapon, sandboxFilter, StringComparison.OrdinalIgnoreCase)) filtered.Add(pk);
    }
 
@@ -1651,22 +1945,27 @@ namespace BoplDraft {
 
     Rect ib = new Rect(rr.x + 8, rr.y + 8, 36, 36);
     RoundBox(ib, Alpha(Ink, 0.90f), Alpha(rc, 0.55f), 1.2f);
-    if (perk.Weapon != null) Icon(new Rect(ib.x + 3, ib.y + 3, 30, 30), perk.Weapon);
+    if (perk.IsNegative && devilEmblemTex != null) GUI.DrawTexture(new Rect(ib.x + 3, ib.y + 3, 30, 30), devilEmblemTex);
+    else if (perk.Weapon != null) Icon(new Rect(ib.x + 3, ib.y + 3, 30, 30), perk.Weapon);
     else TextAt(ib, "GEN", Text(11, rc, TextAnchor.MiddleCenter, true));
 
-    TextAt(new Rect(rr.x + 52, rr.y + 4, rr.width - 205, 20), perk.Name + "  (" + perk.Rarity + ")", Text(13, rc, TextAnchor.MiddleLeft, true));
-    TextAt(new Rect(rr.x + 52, rr.y + 24, rr.width - 205, 24), lvl > 0 ? perk.FormatActiveSummary(lvl) : perk.Description, Text(11, lvl > 0 ? White : Muted, TextAnchor.MiddleLeft));
+    TextAt(new Rect(rr.x + 52, rr.y + 4, rr.width - 205, 20), perk.Name + "  (" + (perk.IsNegative ? "Devil's Bargain" : perk.Rarity.ToString()) + ")", Text(13, rc, TextAnchor.MiddleLeft, true));
+    string sbDesc = perk.IsNegative ? (perk.Description + " | Reward: " + perk.RewardSummary) : (lvl > 0 ? perk.FormatActiveSummary(lvl) : perk.Description);
+    TextAt(new Rect(rr.x + 52, rr.y + 24, rr.width - 205, 24), sbDesc, Text(11, lvl > 0 ? White : Muted, TextAnchor.MiddleLeft));
 
     // - / LVL / + buttons
     float ctlX = rr.xMax - 142f;
     if (Action(new Rect(ctlX, rr.y + 11, 34, 30), "-", false, lvl > 0, Coral)) {
-     if (lvl <= 1) { b.Levels.Remove(perk.Id); b.PerkOrder.RemoveAll(x => String.Equals(x, perk.Id, StringComparison.OrdinalIgnoreCase)); }
-     else b.Levels[perk.Id] = lvl - 1;
+     if (lvl <= 1) {
+      b.Levels.Remove(perk.Id);
+      b.CurseRounds.Remove(perk.Id);
+      b.PerkOrder.RemoveAll(x => String.Equals(x, perk.Id, StringComparison.OrdinalIgnoreCase));
+     } else b.Levels[perk.Id] = lvl - 1;
      b.TrimWeaponSlots();
     }
-    string lvText = lvl == 0 ? "0" : (perk.Rarity == Rarity.Unique ? "ON" : (perk.Rarity == Rarity.Rare ? (lvl + "/3") : ("L" + lvl)));
+    string lvText = lvl == 0 ? "0" : (perk.IsNegative ? (b.CurseRemainingRounds(perk.Id) + "R") : (perk.Rarity == Rarity.Unique ? "ON" : (perk.Rarity == Rarity.Rare ? (lvl + "/3") : ("L" + lvl))));
     Round(new Rect(ctlX + 38, rr.y + 11, 56, 30), Alpha(Ink, 0.85f));
-    TextAt(new Rect(ctlX + 38, rr.y + 11, 56, 30), lvText, Text(13, lvl > 0 ? Mint : Muted, TextAnchor.MiddleCenter, true));
+    TextAt(new Rect(ctlX + 38, rr.y + 11, 56, 30), lvText, Text(13, lvl > 0 ? (perk.IsNegative ? CursePurple : Mint) : Muted, TextAnchor.MiddleCenter, true));
     if (Action(new Rect(ctlX + 98, rr.y + 11, 34, 30), "+", false, lvl < maxT, Mint)) {
      // Auto-clear mutually exclusive partner in sandbox so switching is effortless!
      if (!String.IsNullOrEmpty(perk.ExclusiveGroup)) {
@@ -1681,6 +1980,7 @@ namespace BoplDraft {
       }
      }
      b.Levels[perk.Id] = lvl + 1;
+     if (perk.IsNegative) b.CurseRounds[perk.Id] = Math.Max(1, DraftConfig.Settings.DevilsBargainDuration);
      b.RecordPerkPicked(perk.Id);
      b.TrimWeaponSlots();
     }

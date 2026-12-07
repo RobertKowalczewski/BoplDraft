@@ -561,13 +561,19 @@ namespace BoplDraft {
    }
    if (PerkRuntime.BluetoothControllingPlayers.Contains(pid) && !PerkRuntime.Has(pid, "missile_move")) {
     __result = false;
+    return;
+   }
+   if (NegativePerks.IsBlockedByNoRepeat(__instance, __0)) {
+    __result = false;
    }
   }
 
-  public static bool SlimeEnterAbilityPrefix(SlimeController __instance) {
+  public static bool SlimeEnterAbilityPrefix(SlimeController __instance, int __0) {
    if (!Plugin.Active || __instance == null) return true;
    int pid = __instance.playerNumber;
    if (PerkRuntime.FlusterTimers.ContainsKey(pid)) return false;
+   if (NegativePerks.IsBlockedByNoRepeat(__instance, __0)) return false;
+   NegativePerks.RecordAbilityUsed(__instance, __0);
    return true;
   }
 
@@ -680,6 +686,7 @@ namespace BoplDraft {
    int killerId = __0;
    if (!__instance.IsAlive) {
     PerkRuntime.TimeStopSavedCharge.Remove(victimId);
+    NegativePerks.OnPlayerKilled(victimId);
    }
    if (killerId > 0 && killerId != victimId && PerkRuntime.AreEnemies(killerId, victimId)) {
     if (PerkRuntime.Has(killerId, "gen_scavenger")) {

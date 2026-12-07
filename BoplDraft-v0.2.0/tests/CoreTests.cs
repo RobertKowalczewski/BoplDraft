@@ -20,7 +20,8 @@ public static class CoreTests {
  static string Keys(List<Card> a) { return String.Join(",", a.Select(c => c.Key).ToArray()); }
 
  static void ValidateOffer(Engine e, Build b, List<Card> offers, bool initial) {
-  Check(offers.Count <= DraftConfig.Settings.OfferCount, "offer max count");
+  int maxAllowed = initial ? DraftConfig.Settings.OfferCount : (DraftConfig.Settings.OfferCount + b.ExtraOfferSlots() + 1);
+  Check(offers.Count <= maxAllowed, "offer max count (" + offers.Count + " <= " + maxAllowed + ")");
   Check(offers.Select(x => x.Key).Distinct().Count() == offers.Count, "no duplicate cards in offer");
   if (initial) {
    Check(offers.Count == DraftConfig.Settings.OfferCount, "initial offer exact 3");
@@ -28,10 +29,15 @@ public static class CoreTests {
    Check(offers.Any(c => e.Weapons.Any(w => w.Id == c.Id && w.Offensive)), "offensive starter present");
   } else {
    var groupsInOffer = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+   int cursesInOffer = 0;
    foreach (var c in offers) {
     if (c.Kind == Kind.Perk) {
      var p = Catalog.Perk(c.Id);
      Check(p != null && b.Eligible(p), "eligible perk " + c.Id);
+     if (p.IsNegative) {
+      cursesInOffer++;
+      Check(!p.ClientOnly || e.AllowClientSidedCurses, "no client-only curse when disabled");
+     }
      if (!String.IsNullOrEmpty(p.ExclusiveGroup)) {
       Check(groupsInOffer.Add(p.ExclusiveGroup), "no mutually exclusive pair in same offer: " + p.ExclusiveGroup);
      }
@@ -40,6 +46,7 @@ public static class CoreTests {
      Check(!b.Equipped(c.Id), "no already-owned weapon offered");
     }
    }
+   Check(cursesInOffer <= 1, "at most 1 Devil's Bargain bonus card per offer");
   }
  }
 
@@ -48,7 +55,10 @@ public static class CoreTests {
    DraftConfig.ResetAllToDefaults();
    var weapons = Weapons();
    Check(weapons.Count == 29, "roster count 29");
-   Check(Catalog.Perks.Count == 250, "catalog count 250 (got " + Catalog.Perks.Count + ")");
+   Check(Catalog.Perks.Count == 263, "catalog count 263 (got " + Catalog.Perks.Count + ")");
+   Check(Catalog.Perks.Count(p => p.IsNegative) == 12, "12 Devil's Bargain negative perks");
+   Check(Catalog.Perks.Count(p => p.IsNegative && p.ClientOnly) == 3, "3 client-sided curses");
+   Check(Catalog.Perk("gen_dark_pact") != null && Catalog.Perk("gen_dark_pact").Rarity == Rarity.Rare && Math.Abs(Catalog.Perk("gen_dark_pact").Val(0) - 20.0) < 1e-6 && Math.Abs(Catalog.Perk("gen_dark_pact").Val(2) - 60.0) < 1e-6, "gen_dark_pact tiers 20/40/60");
    Check(Catalog.Perks.Select(p => p.Id).Distinct(StringComparer.OrdinalIgnoreCase).Count() == Catalog.Perks.Count, "all perk IDs unique");
    Check(Catalog.Perk("tesla_invisible") == null, "invisible tesla removed");
    Check(Catalog.Perk("tp_duplicate") == null, "teleport duplicate removed");
@@ -222,7 +232,7 @@ public static class CoreTests {
 
    // Fuzz 600 randomized matches validating offers, exclusivity, rarity distribution, weapon-unique visibility, and slots
    var r = new Random(123456);
-   int drafts = 0, offersTotal = 0, commonHits = 0, rareHits = 0, uniqueHits = 0, uniqueWeaponHits = 0, weaponHits = 0;
+   int drafts = 0, offersTotal = 0, commonHits = 0, rareHits = 0, uniqueHits = 0, uniqueWeaponHits = 0, weaponHits = 0, curseHits = 0;
    for (int seed = 1; seed <= 600; seed++) {
     var e = new Engine(weapons, Catalog.Perks, seed, 10);
     var e2 = new Engine(weapons, Catalog.Perks, seed, 10);
@@ -242,6 +252,7 @@ public static class CoreTests {
        var pd = Catalog.Perk(c.Id);
        if (pd.Rarity == Rarity.Common) commonHits++;
        else if (pd.Rarity == Rarity.Rare) rareHits++;
+       else if (pd.Rarity == Rarity.Curse) curseHits++;
        else {
         uniqueHits++;
         if (pd.Weapon != null) uniqueWeaponHits++;
@@ -251,7 +262,7 @@ public static class CoreTests {
      if (cards.Count > 0) Check(e.Choose(b1, cards[r.Next(cards.Count)], 0), "choose valid");
     }
    }
-   Check(commonHits > offersTotal * 0.55 && rareHits > 0 && uniqueHits > 0 && weaponHits > 0, "rarity distribution sanity");
+   Check(commonHits > offersTotal * 0.50 && rareHits > 0 && uniqueHits > 0 && weaponHits > 0 && curseHits > 0, "rarity & curse distribution sanity (curses=" + curseHits + ")");
    Check(uniqueWeaponHits > uniqueHits * 0.60, "unique weapon perks appear at strong share of unique rolls (" + uniqueWeaponHits + "/" + uniqueHits + ")");
 
    // Online protocol v2 framing, hover packet, and snapshot with >255 Common level
@@ -338,7 +349,68 @@ public static class CoreTests {
     Check(sbP1.Level(pair[1].Id) == 1 && sbP1.Level(pair[0].Id) == 0, "ApplySingleBuildSnapshot keeps newest exclusive perk");
    }
 
-   Console.WriteLine("PASS: " + checks + " assertions, " + Catalog.Perks.Count + " perks verified, " + drafts + " drafts tested (C=" + commonHits + ", R=" + rareHits + ", U=" + uniqueHits + ", W=" + weaponHits + ")");
+   // 12. Devil's Bargain (Negative Perks) 6-round duration, rewards, Dark Temptation, local PvP client-only block, save & net round-trip
+   var curseEng = new Engine(weapons, Catalog.Perks, 555, 20);
+   var cb = curseEng.Add(1, 0);
+   curseEng.Add(2, 1);
+   curseEng.Choose(cb, new Card(Kind.Weapon, "Bow"));
+   Check(Math.Abs(cb.DevilsBargainChancePercent() - 15.0) < 1e-6, "base Devil's Bargain chance is 15%");
+   curseEng.Choose(cb, new Card(Kind.Perk, "gen_dark_pact"));
+   Check(Math.Abs(cb.DevilsBargainChancePercent() - 35.0) < 1e-6, "Dark Temptation T1 raises chance to 35%");
+   curseEng.Choose(cb, new Card(Kind.Perk, "neg_butter_slime"));
+   curseEng.Choose(cb, new Card(Kind.Perk, "neg_flashlight"));
+   curseEng.Choose(cb, new Card(Kind.Perk, "neg_echolocation"));
+   curseEng.Choose(cb, new Card(Kind.Perk, "neg_open_book"));
+   Check(cb.ActiveCurseCount() == 4, "4 active curses simultaneously");
+   Check(cb.CurseRemainingRounds("neg_butter_slime") == 6, "curse starts with 6 rounds");
+   Check(cb.ExtraOfferSlots() == 1 && cb.ExtraPicksPerDraft() == 1 && Math.Abs(cb.CurseLuckMultiplier() - 2.0) < 1e-6 && cb.BonusRerollsPerRound() == 1, "curse rewards stack properly");
+   int creditsBefore = cb.Credits;
+   for (int rr = 0; rr < 5; rr++) curseEng.EndRound(0);
+   Check(cb.Credits == creditsBefore + 5, "Butter Slime granted +1 reroll per round across 5 rounds");
+   Check(cb.Level("neg_butter_slime") == 1 && cb.CurseRemainingRounds("neg_butter_slime") == 1, "curse still active on round 6 with 1 round left");
+   curseEng.EndRound(0); // 6th round ends -> all 4 curses expire!
+   Check(cb.Credits == creditsBefore + 6, "Butter Slime granted 6th reroll on final active round");
+   Check(cb.ActiveCurseCount() == 0 && cb.Level("neg_butter_slime") == 0 && cb.CurseRounds.Count == 0, "curses automatically disappear after 6 rounds");
+
+   // Pogo Bopl guarantees 1 Rare/Unique on next draft
+   Check(curseEng.Choose(cb, new Card(Kind.Perk, "neg_pogo")), "pick Pogo Bopl");
+   Check(cb.PendingGuaranteedRare, "Pogo Bopl sets PendingGuaranteedRare");
+   var guarOffer = curseEng.Offer(cb, false);
+   Check(guarOffer.Any(c => c.Kind == Kind.Perk && (Catalog.Perk(c.Id).Rarity == Rarity.Rare || Catalog.Perk(c.Id).Rarity == Rarity.Unique)), "Pogo Bopl guarantees at least 1 Rare/Unique card on next draft");
+   curseEng.Skip(cb);
+   Check(!cb.PendingGuaranteedRare, "PendingGuaranteedRare cleared after draft");
+
+   // Local PvP disables client-sided curses
+   var localEng = new Engine(weapons, Catalog.Perks, 888, 20);
+   localEng.AllowClientSidedCurses = false;
+   var lb = localEng.Add(1, 0);
+   localEng.Choose(lb, new Card(Kind.Weapon, "Rock"));
+   DraftConfig.Settings.DevilsBargainBaseChance = 100.0;
+   for (int t = 0; t < 40; t++) {
+    var lo = localEng.Offer(lb, false);
+    ValidateOffer(localEng, lb, lo, false);
+    Check(!lo.Any(c => c.Kind == Kind.Perk && Catalog.Perk(c.Id).ClientOnly), "no client-only curse offered in local PvP");
+   }
+   DraftConfig.ResetAllToDefaults();
+
+   // Save/Load & Net Snapshot round-trip of CurseRounds, PendingGuaranteedRare, PicksRemaining
+   var cSaveEng = new Engine(weapons, Catalog.Perks, 321, 10);
+   var csb = cSaveEng.Add(1, 0); cSaveEng.Add(2, 1);
+   cSaveEng.Choose(csb, new Card(Kind.Weapon, "Dash"));
+   cSaveEng.Choose(csb, new Card(Kind.Perk, "neg_pogo"));
+   cSaveEng.EndRound(0); // Pogo Bopl now has 5 rounds left
+   string cSaveTxt = MatchSaveManager.Serialize(cSaveEng);
+   var cSaveData = MatchSaveManager.Deserialize(cSaveTxt);
+   var cLoadEng = new Engine(weapons, Catalog.Perks, 1, 10);
+   cLoadEng.Add(1, 0); cLoadEng.Add(2, 1);
+   Check(cLoadEng.ApplySaveData(cSaveData), "ApplySaveData with active curses");
+   Check(cLoadEng.Builds[1].CurseRemainingRounds("neg_pogo") == 5 && cLoadEng.Builds[1].PendingGuaranteedRare, "Save/Load preserves CurseRounds and PendingGuaranteedRare");
+   var cSnap = DraftSnapshot.Capture(cSaveEng, 77, 2, DraftPhase.Draft, 1, new int[0], new[] { new Card(Kind.Perk, "neg_open_book") }, "curse", 0, -1, -1, false);
+   cSnap.PicksRemaining = 2; cSnap.PicksTotal = 2;
+   var cSnapOut = DraftProtocol.DecodeSnapshot(DraftProtocol.EncodeSnapshot(cSnap, orderedWeapons), orderedWeapons);
+   Check(cSnapOut.PicksRemaining == 2 && cSnapOut.PicksTotal == 2 && cSnapOut.Builds[0].CurseRounds["neg_pogo"] == 5 && cSnapOut.Builds[0].PendingGuaranteedRare, "Protocol v5 preserves multi-pick and curse state");
+
+   Console.WriteLine("PASS: " + checks + " assertions, " + Catalog.Perks.Count + " perks verified, " + drafts + " drafts tested (C=" + commonHits + ", R=" + rareHits + ", U=" + uniqueHits + ", W=" + weaponHits + ", Cur=" + curseHits + ")");
    return 0;
   } catch (Exception e) {
    Console.Error.WriteLine("FAIL after " + checks + " assertions: " + e);
