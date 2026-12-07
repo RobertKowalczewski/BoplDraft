@@ -18,10 +18,18 @@ namespace BoplDraft {
   static readonly FieldInfo BowSpeedF = AccessTools.Field(typeof(BowTransform), "ArrowSpeed");
   static readonly FieldInfo BowArrowPrefabF = AccessTools.Field(typeof(BowTransform), "Arrow");
   static readonly FieldInfo BowArrowsBufF = AccessTools.Field(typeof(BowTransform), "Arrows");
+  static readonly FieldInfo BowIsLoadingF = AccessTools.Field(typeof(BowTransform), "isLoading");
+  static readonly FieldInfo BowHasFiredF = AccessTools.Field(typeof(BowTransform), "hasFired");
+  static readonly FieldInfo BowAnimF = AccessTools.Field(typeof(BowTransform), "animator");
 
   static readonly FieldInfo ArrowBodyF = AccessTools.Field(typeof(Arrow), "body");
   static readonly FieldInfo ArrowHitboxF = AccessTools.Field(typeof(Arrow), "hitbox");
   static readonly FieldInfo ArrowHasLandedF = AccessTools.Field(typeof(Arrow), "hasLanded");
+
+  static readonly FieldInfo SmokeTimeDetF = AccessTools.Field(typeof(FlammableSmoke), "timeSinceDetonated");
+  static readonly FieldInfo SmokeFtF = AccessTools.Field(typeof(FlammableSmoke), "fixTrans");
+  static readonly FieldInfo SmokeItemF = AccessTools.Field(typeof(FlammableSmoke), "item");
+  static readonly FieldInfo SwHitsF = AccessTools.Field(typeof(Shockwave), "hits");
 
   static readonly FieldInfo SparkInfoF = AccessTools.Field(typeof(SparkShot), "playerInfo");
   static readonly FieldInfo SparkPlayerF = AccessTools.Field(typeof(SparkShot), "player");
@@ -51,6 +59,7 @@ namespace BoplDraft {
 
   static readonly Dictionary<int, Fix> BaseTiMaxForce = new Dictionary<int, Fix>();
   static readonly Dictionary<int, Fix> BaseTiMinForce = new Dictionary<int, Fix>();
+  static readonly Dictionary<int, Fix> BaseTiChargeSpd = new Dictionary<int, Fix>();
   static readonly Dictionary<int, Fix> BaseBowSpeed = new Dictionary<int, Fix>();
   static readonly Dictionary<int, Fix> BaseSparkRot = new Dictionary<int, Fix>();
   static readonly Dictionary<int, Fix> BaseSparkStart = new Dictionary<int, Fix>();
@@ -58,12 +67,14 @@ namespace BoplDraft {
   static readonly Dictionary<int, Fix> BaseThrowQuick = new Dictionary<int, Fix>();
   static readonly Dictionary<int, int> BaseThrowFrames = new Dictionary<int, int>();
   static readonly HashSet<int> AppliedItems = new HashSet<int>();
+  static bool insideSmokeDetonation;
 
   public static void ResetCaches() {
-   BaseTiMaxForce.Clear(); BaseTiMinForce.Clear(); BaseBowSpeed.Clear();
+   BaseTiMaxForce.Clear(); BaseTiMinForce.Clear(); BaseTiChargeSpd.Clear(); BaseBowSpeed.Clear();
    BaseSparkRot.Clear(); BaseSparkStart.Clear();
    BaseThrowSpeed.Clear(); BaseThrowQuick.Clear(); BaseThrowFrames.Clear();
    AppliedItems.Clear();
+   insideSmokeDetonation = false;
   }
 
   public static void InstallPatches(Harmony h) {
@@ -77,9 +88,15 @@ namespace BoplDraft {
 
    // Smoke
    h.Patch(AccessTools.Method(typeof(SmokeGrenadeExplode2), "SpawnCloud"), new HarmonyMethod(typeof(WeaponPerks_Projectiles), "SmokeSpawnCloudPrefix"), null);
+   h.Patch(AccessTools.Method(typeof(FlammableSmoke), "Ignite"), new HarmonyMethod(typeof(WeaponPerks_Projectiles), "SmokeIgnitePrefix"), null);
+   h.Patch(AccessTools.Method(typeof(FlammableSmoke), "OnCollide"), new HarmonyMethod(typeof(WeaponPerks_Projectiles), "SmokeCollidePrefix"), null);
+   h.Patch(AccessTools.Method(typeof(FlammableSmoke), "UpdateSim"), new HarmonyMethod(typeof(WeaponPerks_Projectiles), "SmokeUpdatePrefix"), new HarmonyMethod(typeof(WeaponPerks_Projectiles), "SmokeUpdatePostfix"));
 
    // Bow / Arrow
+   h.Patch(AccessTools.Method(typeof(BowTransform), "OnEnterAbility"), null, new HarmonyMethod(typeof(WeaponPerks_Projectiles), "BowEnterPostfix"));
+   h.Patch(AccessTools.Method(typeof(BowTransform), "UpdateSim"), new HarmonyMethod(typeof(WeaponPerks_Projectiles), "BowUpdatePrefix"), null);
    h.Patch(AccessTools.Method(typeof(BowTransform), "Shoot"), null, new HarmonyMethod(typeof(WeaponPerks_Projectiles), "BowShootPostfix"));
+   h.Patch(AccessTools.Method(typeof(Arrow), "UpdateSim"), null, new HarmonyMethod(typeof(WeaponPerks_Projectiles), "ArrowUpdatePostfix"));
    h.Patch(AccessTools.Method(typeof(Arrow), "OnCollide"), new HarmonyMethod(typeof(WeaponPerks_Projectiles), "ArrowCollidePrefix"), new HarmonyMethod(typeof(WeaponPerks_Projectiles), "ArrowCollidePostfix"));
 
    // Missile / SparkShot
@@ -111,11 +128,18 @@ namespace BoplDraft {
     var ti = go.GetComponent<ThrowItem2>();
     if (ti != null) {
      int id = ti.GetInstanceID();
-     if (!BaseTiMaxForce.ContainsKey(id)) { BaseTiMaxForce[id] = ti.maxThrowForce; BaseTiMinForce[id] = ti.minThrowForce; }
+     if (!BaseTiMaxForce.ContainsKey(id)) {
+      BaseTiMaxForce[id] = ti.maxThrowForce;
+      BaseTiMinForce[id] = ti.minThrowForce;
+      BaseTiChargeSpd[id] = ti.ThrowForceGainSpeed;
+     }
      string perk = wep == "Grenade" ? "grenade_speed" : "smoke_speed";
      Fix f = PerkRuntime.IncreaseFix(pid, perk);
      ti.maxThrowForce = BaseTiMaxForce[id] * f;
      ti.minThrowForce = BaseTiMinForce[id] * f;
+     if (wep == "Grenade") {
+      ti.ThrowForceGainSpeed = BaseTiChargeSpd[id] * PerkRuntime.IncreaseFix(pid, "grenade_charge");
+     }
     }
    } else if (wep == "Bow") {
     var bt = go.GetComponent<BowTransform>();
@@ -456,7 +480,97 @@ namespace BoplDraft {
    return true;
   }
 
+  // Remote Detonation Unique (Smoke):
+  // First ignited cloud spawns an expanding circular wave that ignites all unignited smoke clouds across the stage!
+  // Clouds activated by another smoke cloud do NOT perform this global check.
+  public static void SmokeCollidePrefix(FlammableSmoke __instance, CollisionInformation __0) {
+   if (!Plugin.Active || __instance == null || __0.colliderPP.fixTrans == null) return;
+   if (PerkRuntime.SmokeExplosionIds.Contains(__0.colliderPP.fixTrans.gameObject.GetInstanceID())) {
+    PerkRuntime.WaveIgnitedSmokes.Add(__instance.GetInstanceID());
+   }
+  }
+
+  public static void SmokeIgnitePrefix(FlammableSmoke __instance) {
+   if (!Plugin.Active || __instance == null || __instance.IsDestroyed) return;
+   if (SmokeTimeDetF != null && (Fix)SmokeTimeDetF.GetValue(__instance) >= Fix.Zero) return;
+   int smId = __instance.GetInstanceID();
+   if (PerkRuntime.WaveIgnitedSmokes.Contains(smId)) return;
+
+   int owner = 0;
+   var it = SmokeItemF != null ? SmokeItemF.GetValue(__instance) as Item : __instance.GetComponent<Item>();
+   if (it != null) owner = it.OwnerId;
+   if (owner <= 0) PerkRuntime.SmokeOwnerById.TryGetValue(smId, out owner);
+
+   bool shouldChain = owner > 0 && PerkRuntime.Has(owner, "smoke_chain");
+   if (!shouldChain && Plugin.Match != null) {
+    foreach (var kv in Plugin.Match.Builds) {
+     if (PerkRuntime.Has(kv.Key, "smoke_chain")) { shouldChain = true; break; }
+    }
+   }
+   if (!shouldChain) return;
+
+   var ft = SmokeFtF != null ? SmokeFtF.GetValue(__instance) as FixTransform : __instance.GetComponent<FixTransform>();
+   if (ft == null) return;
+   PerkRuntime.SmokeWaves.Add(new SmokeDetonationWave {
+    Origin = ft.position,
+    Radius = (Fix)2L,
+    MaxRadius = (Fix)160L,
+    Speed = (Fix)45L
+   });
+  }
+
+  public static void SmokeUpdatePrefix() {
+   insideSmokeDetonation = true;
+  }
+
+  public static void SmokeUpdatePostfix() {
+   insideSmokeDetonation = false;
+  }
+
   // ==================== BOW / ARROW ====================
+  public static void BowEnterPostfix(BowTransform __instance) {
+   if (!Plugin.Active || __instance == null) return;
+   PerkRuntime.BowChargeAccum[__instance.GetInstanceID()] = Fix.Zero;
+  }
+
+  // Quick Nock Common (+20%/tier charging speed): deterministically accelerate Bow "load" animation!
+  public static void BowUpdatePrefix(BowTransform __instance) {
+   if (!Plugin.Active || __instance == null || !__instance.gameObject.activeInHierarchy) return;
+   var info = (PlayerInfo)BowInfoF.GetValue(__instance);
+   int pid = info.playerId;
+   if (pid <= 0 || GameTime.IsTimeStoppedFor(pid)) return;
+   if (BowIsLoadingF == null || !(bool)BowIsLoadingF.GetValue(__instance)) return;
+   if (BowHasFiredF != null && (bool)BowHasFiredF.GetValue(__instance)) return;
+   Fix chMul = PerkRuntime.IncreaseFix(pid, "bow_charge");
+   if (chMul <= Fix.One || BowAnimF == null) return;
+   var anim = BowAnimF.GetValue(__instance) as SpriteAnimator;
+   if (anim == null) return;
+   int id = __instance.GetInstanceID();
+   Fix acc;
+   PerkRuntime.BowChargeAccum.TryGetValue(id, out acc);
+   acc += (chMul - Fix.One);
+   int guard = 0;
+   while (acc >= Fix.One && guard < 12) {
+    acc -= Fix.One;
+    guard++;
+    anim.UpdateAnimations();
+    if (!(bool)BowIsLoadingF.GetValue(__instance)) { acc = Fix.Zero; break; }
+   }
+   PerkRuntime.BowChargeAccum[id] = acc;
+  }
+
+  // Non-Newtonian Solid Unique: keep arrow gravity at zero throughout flight!
+  public static void ArrowUpdatePostfix(Arrow __instance) {
+   if (!Plugin.Active || __instance == null || __instance.IsDestroyed) return;
+   if (!PerkRuntime.ZeroGArrows.Contains(__instance.GetInstanceID())) return;
+   var body = ArrowBodyF != null ? ArrowBodyF.GetValue(__instance) as BoplBody : null;
+   if (body != null) body.gravityScale = Fix.Zero;
+   var hb = ArrowHitboxF != null ? ArrowHitboxF.GetValue(__instance) as DPhysicsCircle : null;
+   if (hb != null && hb.initHasBeenCalled) {
+    int cIdx = DetPhysics.Get().circles.ColliderIndex(hb.pp.instanceId);
+    if (cIdx >= 0) DetPhysics.Get().circles.physicsBodies[cIdx].gravityScale = Fix.Zero;
+   }
+  }
   public static void BowShootPostfix(BowTransform __instance, Vec2 __0) {
    if (!Plugin.Active || __instance == null) return;
    var info = (PlayerInfo)BowInfoF.GetValue(__instance);
@@ -516,6 +630,17 @@ namespace BoplDraft {
      int b = (int)Math.Round(PerkRuntime.Val(pid, "bow_ricochet"));
      PerkRuntime.ArrowRicochetsLeft[arrow.GetInstanceID()] = Math.Max(1, b);
     }
+   }
+   // Non-Newtonian Solid Unique: arrows are not affected by gravity!
+   if (PerkRuntime.Has(pid, "bow_no_gravity")) {
+    arrowBody.gravityScale = Fix.Zero;
+    var dc = arrowBody.GetComponent<DPhysicsCircle>();
+    if (dc != null && dc.initHasBeenCalled) {
+     int cIdx = DetPhysics.Get().circles.ColliderIndex(dc.pp.instanceId);
+     if (cIdx >= 0) DetPhysics.Get().circles.physicsBodies[cIdx].gravityScale = Fix.Zero;
+    }
+    var arrow = arrowBody.GetComponent<Arrow>();
+    if (arrow != null) PerkRuntime.ZeroGArrows.Add(arrow.GetInstanceID());
    }
   }
 
@@ -640,6 +765,9 @@ namespace BoplDraft {
     SetMissileTriggerMode(mis, true);
    }
 
+   // Track active missile for Bluetooth Unique!
+   RegisterActiveMissile(pid, mis, mb, __instance.SparkRotationSpeed);
+
    // Black Hole Void Echo Unique
    if (!PerkRuntime.SuppressBlackHoleEcho && PerkRuntime.Has(pid, "bh_echo") && PerkRuntime.MissilePrefab != null) {
     Vec2 dir = Vec2.NormalizedSafe(mb.velocity);
@@ -755,7 +883,161 @@ namespace BoplDraft {
       PerkRuntime.MissileHasSplit.Add(cmid);
       PerkRuntime.MissileSiblingGroup[cmid] = groupId;
       PerkRuntime.MissileSiblingSafeUntilTick[cmid] = safeUntil;
+      double turnMul = PerkMath.TurnRateMultiplier(PerkRuntime.Val(pid, "missile_turn"));
+      RegisterActiveMissile(pid, cm, clone, (Fix)5.5 * PerkRuntime.FixFromDouble(turnMul));
      }
+    }
+   }
+  }
+
+  public static void RegisterActiveMissile(int pid, Missile mis, BoplBody body, Fix turnSpeed) {
+   if (pid <= 0 || mis == null || body == null) return;
+   List<BluetoothMissileEntry> list;
+   if (!PerkRuntime.PlayerActiveMissiles.TryGetValue(pid, out list)) {
+    list = new List<BluetoothMissileEntry>();
+    PerkRuntime.PlayerActiveMissiles[pid] = list;
+   }
+   int mid = mis.GetInstanceID();
+   for (int i = 0; i < list.Count; i++) {
+    if (list[i].Missile != null && list[i].Missile.GetInstanceID() == mid) return;
+   }
+   list.Add(new BluetoothMissileEntry {
+    Missile = mis,
+    Body = body,
+    OwnerId = pid,
+    TurnSpeed = turnSpeed > Fix.Zero ? turnSpeed : (Fix)5.5,
+    MinSpeed = mis.minimumForwardsSpeed
+   });
+  }
+
+  static int FindMissileAbilitySlot(int pid) {
+   var slimes = UObj.FindObjectsOfType<SlimeController>();
+   for (int i = 0; i < slimes.Length; i++) {
+    var sc = slimes[i];
+    if (sc == null || sc.IsDestroyed || sc.playerNumber != pid || sc.abilities == null) continue;
+    for (int s = 0; s < sc.abilities.Count; s++) {
+     var ab = sc.abilities[s];
+     if (ab != null && !ab.IsDestroyed && ab.GetComponent<SparkShot>() != null) return s;
+    }
+   }
+   var b = PerkRuntime.EffectiveBuild(pid);
+   if (b != null) {
+    for (int s = 0; s < b.Weapons.Count; s++) {
+     if (String.Equals(b.Weapons[s], "Missile", StringComparison.OrdinalIgnoreCase)) return s;
+    }
+   }
+   return -1;
+  }
+
+  // Bluetooth Unique: hold Missile button again to regain control of released active missiles (supports multi-missile + Remote Pilot + MIRV Split)!
+  public static void TickBluetoothMissiles(Fix dt) {
+   if (GameTime.IsTimeStopped() || PerkRuntime.PlayerActiveMissiles.Count == 0) return;
+   var ph = PlayerHandler.Get();
+   if (ph == null) return;
+   var activeSparks = UObj.FindObjectsOfType<SparkShot>();
+   var keys = new List<int>(PerkRuntime.PlayerActiveMissiles.Keys);
+
+   for (int k = 0; k < keys.Count; k++) {
+    int pid = keys[k];
+    List<BluetoothMissileEntry> list;
+    if (!PerkRuntime.PlayerActiveMissiles.TryGetValue(pid, out list) || list == null) continue;
+    for (int i = list.Count - 1; i >= 0; i--) {
+     var e = list[i];
+     if (e.Missile == null || e.Missile.IsDestroyed || e.Body == null || e.Body.IsDestroyed || !e.Missile.gameObject.activeInHierarchy) {
+      list.RemoveAt(i);
+     }
+    }
+    var p = ph.GetPlayer(pid);
+    if (list.Count == 0 || p == null || !p.IsAlive || !PerkRuntime.Has(pid, "missile_bluetooth")) {
+     if (PerkRuntime.BluetoothControllingPlayers.Remove(pid) && p != null) {
+      bool hasRemote = false;
+      for (int r = 0; r < PerkRuntime.RemoteMissiles.Count; r++) {
+       if (PerkRuntime.RemoteMissiles[r].Steering && PerkRuntime.RemoteMissiles[r].OwnerId == pid) { hasRemote = true; break; }
+      }
+      if (!hasRemote) p.InSparkShot = false;
+     }
+     continue;
+    }
+
+    // Check if player is currently inside an active SparkShot (e.g. just fired a 2nd missile!)
+    SparkShot liveSpark = null;
+    int sparkMissileId = -1;
+    int slot = -1;
+    for (int s = 0; s < activeSparks.Length; s++) {
+     var ss = activeSparks[s];
+     if (ss == null || ss.IsDestroyed || !ss.gameObject.activeInHierarchy) continue;
+     var sInfo = (PlayerInfo)SparkInfoF.GetValue(ss);
+     if (sInfo.playerId == pid) {
+      liveSpark = ss;
+      slot = sInfo.AbilityButtonUsedIndex012;
+      var sm = SparkMissileF.GetValue(ss) as Missile;
+      if (sm != null && !sm.IsDestroyed) sparkMissileId = sm.GetInstanceID();
+      break;
+     }
+    }
+    if (slot < 0) slot = FindMissileAbilitySlot(pid);
+    bool btnDown = slot >= 0 && p.AbilityButtonIsDown(slot);
+
+    if (liveSpark != null) {
+     // Controlling 2+ missiles at once while SparkShot is active: steer all other active missiles too!
+     PerkRuntime.BluetoothControllingPlayers.Remove(pid);
+     Vec2 aim = Vec2.NormalizedSafe(p.AimVector());
+     for (int i = 0; i < list.Count; i++) {
+      var bm = list[i];
+      int mid = bm.Missile.GetInstanceID();
+      if (mid == sparkMissileId || PerkRuntime.IsMissileRemotelyControlled(mid)) continue;
+      SteerBluetoothMissile(bm, pid, p, aim, dt);
+     }
+     continue;
+    }
+
+    if (btnDown) {
+     PerkRuntime.BluetoothControllingPlayers.Add(pid);
+     if (!p.InPlatformTransform && !p.InMachoThrow) {
+      p.InSparkShot = true;
+      p.CustomAimAbilityPosition = list[0].Body.position;
+     }
+     Vec2 aim = Vec2.NormalizedSafe(p.AimVector());
+     for (int i = 0; i < list.Count; i++) {
+      var bm = list[i];
+      int mid = bm.Missile.GetInstanceID();
+      if (PerkRuntime.IsMissileRemotelyControlled(mid)) continue;
+      SteerBluetoothMissile(bm, pid, p, aim, dt);
+     }
+    } else {
+     if (PerkRuntime.BluetoothControllingPlayers.Remove(pid)) {
+      bool hasRemote = false;
+      for (int r = 0; r < PerkRuntime.RemoteMissiles.Count; r++) {
+       if (PerkRuntime.RemoteMissiles[r].Steering && PerkRuntime.RemoteMissiles[r].OwnerId == pid) { hasRemote = true; break; }
+      }
+      if (!hasRemote) p.InSparkShot = false;
+     }
+    }
+   }
+  }
+
+  static void SteerBluetoothMissile(BluetoothMissileEntry bm, int pid, Player p, Vec2 aim, Fix dt) {
+   bm.Missile.Stabilize();
+   if (PerkRuntime.Has(pid, "missile_phase")) {
+    PerkRuntime.MissilePhaseActive.Add(bm.Missile.GetInstanceID());
+    SetMissileTriggerMode(bm.Missile, true);
+   }
+   if (aim != Vec2.zero) {
+    Fix step = GameTime.FixedDeltaTime(pid, dt) * bm.TurnSpeed;
+    Vec2 curDir = Vec2.NormalizedSafe(bm.Body.velocity);
+    if (curDir == Vec2.zero) curDir = bm.Body.up;
+    Vec2 nextDir = PerkRuntime.SteerVectorSmooth(curDir, aim, step);
+    if (nextDir != Vec2.zero) {
+     if (Fix.Abs(Vec2.Dot(aim, bm.Body.up)) < (Fix)0.8) {
+      bm.Missile.SteerAnimation(Vec2.Cross(aim, bm.Body.up) < Fix.Zero);
+     }
+     bm.Body.up = nextDir;
+     Fix spd = Fix.Max(bm.MinSpeed, Vec2.Magnitude(bm.Body.velocity));
+     if (PerkRuntime.Has(pid, "missile_kamikaze") && p.JumpButton_isDown()) {
+      Fix boostSpd = bm.MinSpeed * (Fix)2L;
+      if (spd < boostSpd) spd = boostSpd;
+     }
+     bm.Body.velocity = nextDir * spd;
     }
    }
   }
@@ -866,7 +1148,7 @@ namespace BoplDraft {
     if (col != null) col.UpdatePhysicsPositions();
    }
    var p = pid > 0 ? PlayerHandler.Get().GetPlayer(pid) : null;
-   bool stillControlled = (p != null && p.InSparkShot) || PerkRuntime.IsMissileRemotelyControlled(mid);
+   bool stillControlled = (p != null && p.InSparkShot) || PerkRuntime.IsMissileRemotelyControlled(mid) || (pid > 0 && PerkRuntime.BluetoothControllingPlayers.Contains(pid));
    if (!stillControlled) {
     // Stay intangible until exiting any wall (per Q20)!
     if (ft != null) {
@@ -948,19 +1230,70 @@ namespace BoplDraft {
   }
 
   public static void ExplosionInitPostfix(Explosion __instance) {
-   if (!Plugin.Active || __instance == null || pendingExplosionOwner <= 0 || pendingExplosionSource == null) return;
-   string perk = pendingExplosionSource == "Grenade" ? "grenade_exp_size" :
-    (pendingExplosionSource == "Mine" ? "mine_exp_size" : (pendingExplosionSource == "Missile" ? "missile_exp_size" : null));
+   if (!Plugin.Active || __instance == null) return;
+   if (insideSmokeDetonation) {
+    PerkRuntime.SmokeExplosionIds.Add(__instance.gameObject.GetInstanceID());
+   }
+   if (pendingExplosionOwner <= 0 || pendingExplosionSource == null) return;
+   int owner = pendingExplosionOwner;
+   string src = pendingExplosionSource;
+   pendingExplosionSource = null;
+   pendingExplosionOwner = -1;
+
+   string perk = src == "Grenade" ? "grenade_exp_size" :
+    (src == "Mine" ? "mine_exp_size" : (src == "Missile" ? "missile_exp_size" : null));
    if (perk != null) {
-    Fix mult = PerkRuntime.IncreaseFix(pendingExplosionOwner, perk);
+    Fix mult = PerkRuntime.IncreaseFix(owner, perk);
     if (mult != Fix.One) {
      var dc = __instance.GetComponent<DPhysicsCircle>();
      if (dc != null) dc.Scale = Fix.Clamp(dc.Scale * mult, (Fix)0.2, (Fix)6L);
      else __instance.transform.localScale *= (float)mult;
     }
    }
-   pendingExplosionSource = null;
-   pendingExplosionOwner = -1;
+
+   // Shock Wave Rare (Grenade): increased knockback force and radius (+100% per tier: 2x / 3x / 4x)!
+   if (src == "Grenade" && PerkRuntime.Has(owner, "grenade_knockback")) {
+    Fix kbMul = PerkRuntime.IncreaseFix(owner, "grenade_knockback");
+    var sw = __instance.GetComponentInChildren<Shockwave>(true);
+    if (sw != null) {
+     sw.radius *= kbMul;
+     sw.defaultForce *= kbMul;
+     sw.platformForce *= kbMul;
+     if (SwHitsF != null) {
+      var arr = SwHitsF.GetValue(sw) as PhysicsParent[];
+      if (arr == null || arr.Length < 64) SwHitsF.SetValue(sw, new PhysicsParent[64]);
+     }
+    } else {
+     // Apply radial shockwave knockback impulse directly if Explosion prefab has no Shockwave child!
+     var ft = __instance.GetComponent<FixTransform>();
+     Vec2 center = ft != null ? ft.position : (Vec2)(Vector2)__instance.transform.position;
+     Fix rad = (Fix)8.5 * kbMul;
+     LayerMask mask = (1 << LayerMask.NameToLayer("Player")) | (1 << LayerMask.NameToLayer("wall")) | (1 << LayerMask.NameToLayer("item")) | (1 << LayerMask.NameToLayer("Projectile"));
+     PhysicsParent[] hits = new PhysicsParent[64];
+     int n = DetPhysics.Get().CircleCastAll(center, rad, mask, ref hits);
+     Fix forceBase = (Fix)26L * kbMul;
+     for (int i = 0; i < n; i++) {
+      if (hits[i].fixTrans == null || hits[i].fixTrans.IsDestroyed) continue;
+      var go = hits[i].fixTrans.gameObject;
+      Vec2 delta = hits[i].fixTrans.position - center;
+      Fix dist = Vec2.Magnitude(delta);
+      Vec2 dir = dist > (Fix)0.05 ? (delta / dist) : Vec2.up;
+      Fix falloff = Fix.Clamp01(Fix.One - dist / rad);
+      if (falloff <= (Fix)0.05) continue;
+      var phy = go.GetComponent<PlayerPhysics>();
+      var pb = go.GetComponent<PlayerBody>();
+      if (phy != null && pb != null) {
+       if (phy.IsGrounded()) phy.UnGround(true, false);
+       pb.externalVelocity += dir * forceBase * falloff;
+      } else if (pb != null) {
+       pb.externalVelocity += dir * forceBase * falloff;
+      } else {
+       var bb = go.GetComponent<BoplBody>();
+       if (bb != null) bb.AddForce(dir * forceBase * falloff * (Fix)6L, ForceMode2D.Impulse);
+      }
+     }
+    }
+   }
   }
 
   // ==================== THROW (MACHOTHROW2 / BOULDER) ====================
@@ -1103,6 +1436,12 @@ namespace BoplDraft {
    // Heavy Hitter Rare: bigger boulders still fly just as far as normal size
    if (PerkRuntime.Has(pid, "throw_heavy") && thrown.hitbox != null && thrown.hitbox.Scale > Fix.One) {
     thrown.body.velocity = thrown.body.velocity * Fix.Sqrt(thrown.hitbox.Scale);
+   }
+   // They See Me Rollin Unique: thrown rock rotates violently (+500% initial rotation speed = 6x)!
+   if (PerkRuntime.Has(pid, "throw_spin") && thrown.hitbox != null) {
+    Fix curAng = thrown.hitbox.angularVelocity;
+    if (Fix.Abs(curAng) < (Fix)0.5) curAng = (Fix)4L;
+    thrown.hitbox.angularVelocity = curAng * PerkRuntime.IncreaseFix(pid, "throw_spin");
    }
    // Demolition Rock Unique: explodes on impact with every new terrain platform (boulder survives!)
    if (PerkRuntime.Has(pid, "throw_explode")) {

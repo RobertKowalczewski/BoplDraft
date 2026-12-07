@@ -21,6 +21,19 @@ namespace BoplDraft {
   static readonly FieldInfo ColPhysicsField = AccessTools.Field(typeof(PlayerCollision), "physics");
   static readonly FieldInfo ColSquishOffsetField = AccessTools.Field(typeof(PlayerCollision), "platformSquishPointOffset");
   static readonly FieldInfo ColIsSquishableField = AccessTools.Field(typeof(PlayerCollision), "isSquishable");
+  static readonly FieldInfo SaIdHolderF = AccessTools.Field(typeof(SpriteAnimator), "idHolder");
+  static readonly FieldInfo SaNextAnimF = AccessTools.Field(typeof(SpriteAnimator), "nextAnim");
+  static readonly FieldInfo SaSwappedF = AccessTools.Field(typeof(SpriteAnimator), "swappedAnim");
+  static readonly FieldInfo SaCallbackF = AccessTools.Field(typeof(SpriteAnimator), "animationSwappedCallBack");
+  static readonly FieldInfo SaCurAnimF = AccessTools.Field(typeof(SpriteAnimator), "currentAnim");
+  static readonly FieldInfo BowIsLoadingF = AccessTools.Field(typeof(BowTransform), "isLoading");
+  static readonly FieldInfo TiInLoopF = AccessTools.Field(typeof(ThrowItem2), "isInLoop");
+  static readonly FieldInfo MetStateF = AccessTools.Field(typeof(MeteorSmash), "state");
+  static readonly FieldInfo RollChargingF = AccessTools.Field(typeof(Roll), "isCharging");
+  static readonly FieldInfo CastIsCastingF = AccessTools.Field(typeof(CastSpell), "isCastingSpell");
+  static readonly FieldInfo BeamStateF = AccessTools.Field(typeof(Beam), "state");
+  static readonly FieldInfo PlatStateF = AccessTools.Field(typeof(PlatformTransform), "state");
+  static readonly FieldInfo SpikeHbF = AccessTools.Field(typeof(SpikeAttack), "hitbox");
   static readonly Dictionary<int, Fix> BaseMaxSpeed = new Dictionary<int, Fix>();
   static readonly Dictionary<int, Fix> BaseJumpStr = new Dictionary<int, Fix>();
   static readonly Dictionary<int, Fix> BaseGravAccel = new Dictionary<int, Fix>();
@@ -28,6 +41,9 @@ namespace BoplDraft {
   public static void InstallPatches(Harmony h) {
    h.Patch(AccessTools.Method(typeof(SlimeController), "Spawn"), null, new HarmonyMethod(typeof(GeneralPerks), "SlimeSpawnPostfix"));
    h.Patch(AccessTools.Method(typeof(SlimeController), "UpdateSim"), new HarmonyMethod(typeof(GeneralPerks), "SlimeUpdatePrefix"), new HarmonyMethod(typeof(GeneralPerks), "SlimeUpdatePostfix"));
+   h.Patch(AccessTools.Method(typeof(SlimeController), "isAbilityCastable"), null, new HarmonyMethod(typeof(GeneralPerks), "SlimeCastablePostfix"));
+   h.Patch(AccessTools.Method(typeof(SlimeController), "EnterAbility"), new HarmonyMethod(typeof(GeneralPerks), "SlimeEnterAbilityPrefix"), null);
+   h.Patch(AccessTools.Method(typeof(SpriteAnimator), "UpdateSim"), null, new HarmonyMethod(typeof(GeneralPerks), "FastAnimUpdatePostfix"));
    h.Patch(AccessTools.Method(typeof(PlayerPhysics), "AttachToGround"), null, new HarmonyMethod(typeof(GeneralPerks), "AttachToGroundPostfix"));
    h.Patch(AccessTools.Method(typeof(PlayerPhysics), "AddGravityFactor"), new HarmonyMethod(typeof(GeneralPerks), "AddGravityPrefix"), null);
    h.Patch(AccessTools.Method(typeof(PlayerPhysics), "Jump"), new HarmonyMethod(typeof(GeneralPerks), "JumpPrefix"), null);
@@ -63,8 +79,11 @@ namespace BoplDraft {
    return holder != null ? holder.GetPlayerId() : 0;
   }
 
-  // Dynamic movement speed: General Move Speed * Invisibility Phantom Sprint * Platform Home Turf * Push Sticky Slow
+  // Dynamic movement speed: General Move Speed * Invisibility Phantom Sprint * Platform Home Turf * Push Sticky Slow * Megalophobia * Drowsy/Bluetooth freeze
   static Fix ComputeDynamicSpeedMultiplier(PlayerPhysics phy, int playerId) {
+   if (PerkRuntime.DrowsyTimers.ContainsKey(playerId)) return Fix.Zero;
+   if (PerkRuntime.BluetoothControllingPlayers.Contains(playerId) && !PerkRuntime.Has(playerId, "missile_move")) return Fix.Zero;
+
    double mult = PerkRuntime.IncreaseMul(playerId, "gen_move_speed");
    if (PerkRuntime.IsPlayerInvisible(playerId)) {
     mult *= PerkRuntime.IncreaseMul(playerId, "invis_speed");
@@ -84,6 +103,33 @@ namespace BoplDraft {
      }
     }
    }
+
+   // Megalophobia Rare (Shrink Ray): players smaller than a Megalophobia owner slow linearly from 0% at edge to 80%/90%/100% at center!
+   var ph = PlayerHandler.Get();
+   if (ph != null) {
+    var me = ph.GetPlayer(playerId);
+    var body = PhyBodyField != null ? PhyBodyField.GetValue(phy) as PlayerBody : null;
+    if (me != null && body != null) {
+     Vec2 myPos = body.position;
+     var list = ph.PlayerList();
+     for (int i = 0; i < list.Count; i++) {
+      var other = list[i];
+      if (other == null || !other.IsAlive || other.Id == playerId || !PerkRuntime.AreEnemies(playerId, other.Id)) continue;
+      int megaLvl = PerkRuntime.Level(other.Id, "shrink_mega");
+      if (megaLvl <= 0) continue;
+      if (me.Scale >= other.Scale - (Fix)0.04) continue;
+      double baseRad = 11.0 * (1.0 + 0.2 * (megaLvl - 1)); // T1: 100%, T2: 120%, T3: 140% (~dash length)
+      double dist = (double)Vec2.Distance(myPos, other.Position);
+      if (dist < baseRad) {
+       double t = 1.0 - (dist / baseRad);
+       double maxSlow = PerkRuntime.Val(other.Id, "shrink_mega") / 100.0; // 0.80, 0.90, 1.00
+       double factor = Math.Max(0.0, 1.0 - t * maxSlow);
+       mult *= factor;
+      }
+     }
+    }
+   }
+
    return PerkRuntime.FixFromDouble(mult);
   }
 
@@ -106,7 +152,12 @@ namespace BoplDraft {
    if (pid <= 0) return;
    EnsureBaseStats(__instance);
    Fix baseSpd = BaseMaxSpeed[__instance.GetInstanceID()];
-   PhyMaxSpeedField.SetValue(__instance, baseSpd * ComputeDynamicSpeedMultiplier(__instance, pid));
+   Fix mult = ComputeDynamicSpeedMultiplier(__instance, pid);
+   PhyMaxSpeedField.SetValue(__instance, baseSpd * mult);
+   if (mult <= (Fix)0.05) {
+    var body = PhyBodyField != null ? PhyBodyField.GetValue(__instance) as PlayerBody : null;
+    if (body != null) body.selfImposedVelocity = Vec2.zero;
+   }
   }
 
   public static void AirMovePrefix(PlayerPhysics __instance) {
@@ -115,16 +166,24 @@ namespace BoplDraft {
    if (pid <= 0) return;
    EnsureBaseStats(__instance);
    Fix baseSpd = BaseMaxSpeed[__instance.GetInstanceID()];
-   PhyMaxSpeedField.SetValue(__instance, baseSpd * ComputeDynamicSpeedMultiplier(__instance, pid));
+   Fix mult = ComputeDynamicSpeedMultiplier(__instance, pid);
+   PhyMaxSpeedField.SetValue(__instance, baseSpd * mult);
+   if (mult <= (Fix)0.05) {
+    var body = PhyBodyField != null ? PhyBodyField.GetValue(__instance) as PlayerBody : null;
+    if (body != null) body.selfImposedVelocity = new Vec2(Fix.Zero, body.selfImposedVelocity.y);
+   }
   }
 
-  public static void JumpPrefix(PlayerPhysics __instance) {
-   if (!Plugin.Active || __instance == null) return;
+  public static bool JumpPrefix(PlayerPhysics __instance) {
+   if (!Plugin.Active || __instance == null) return true;
    int pid = PhyPlayerId(__instance);
-   if (pid <= 0) return;
+   if (pid <= 0) return true;
+   if (PerkRuntime.DrowsyTimers.ContainsKey(pid)) return false;
+   if (PerkRuntime.BluetoothControllingPlayers.Contains(pid) && !PerkRuntime.Has(pid, "missile_move")) return false;
    EnsureBaseStats(__instance);
    Fix baseJ = BaseJumpStr[__instance.GetInstanceID()];
    PhyJumpField.SetValue(__instance, baseJ * ComputeDynamicJumpMultiplier(__instance, pid));
+   return true;
   }
 
   public static void AddGravityPrefix(PlayerPhysics __instance) {
@@ -354,6 +413,26 @@ namespace BoplDraft {
     return true;
    }
 
+   // Bluetooth Unique: pause all cooldown timers while regaining control of active missiles!
+   if (PerkRuntime.BluetoothControllingPlayers.Contains(pid)) {
+    var timers = PerkRuntime.SlimeTimersField != null ? PerkRuntime.SlimeTimersField.GetValue(__instance) as Fix[] : null;
+    if (timers != null) {
+     Fix[] copy = new Fix[timers.Length];
+     Array.Copy(timers, copy, timers.Length);
+     PerkRuntime.BluetoothSavedTimers[sid] = copy;
+    }
+    if (!PerkRuntime.Has(pid, "missile_move") && __instance.body != null) {
+     __instance.body.selfImposedVelocity = Vec2.zero;
+    }
+   } else {
+    PerkRuntime.BluetoothSavedTimers.Remove(sid);
+   }
+
+   // Drowsy Rare (Blink Gun): rooted player cannot move!
+   if (PerkRuntime.DrowsyTimers.ContainsKey(pid) && __instance.body != null) {
+    __instance.body.selfImposedVelocity = new Vec2(Fix.Zero, __instance.playerPhysics != null && __instance.playerPhysics.IsGrounded() ? Fix.Zero : __instance.body.selfImposedVelocity.y);
+   }
+
    // Double Dash Unique: keep 2nd charge locked until player releases the Dash button (prevents accidental double-dash on hold!)
    int waitDashSlot;
    if (PerkRuntime.DashNeedsButtonRelease.TryGetValue(sid, out waitDashSlot)) {
@@ -398,7 +477,9 @@ namespace BoplDraft {
    }
 
    // Double Jump check (must run before vanilla consumes JumpWasPressed or right when airborne)
-   if (PerkRuntime.Has(pid, "gen_double_jump") && __instance.playerPhysics != null && !__instance.playerPhysics.IsGrounded()) {
+   if (PerkRuntime.Has(pid, "gen_double_jump") && !PerkRuntime.DrowsyTimers.ContainsKey(pid) &&
+       !(PerkRuntime.BluetoothControllingPlayers.Contains(pid) && !PerkRuntime.Has(pid, "missile_move")) &&
+       __instance.playerPhysics != null && !__instance.playerPhysics.IsGrounded()) {
     int jumpsLeft;
     if (PerkRuntime.DoubleJumpsLeft.TryGetValue(sid, out jumpsLeft) && jumpsLeft > 0) {
      var p = PlayerHandler.Get().GetPlayer(pid);
@@ -419,10 +500,141 @@ namespace BoplDraft {
 
   public static void SlimeUpdatePostfix(SlimeController __instance) {
    if (!Plugin.Active || __instance == null || __instance.IsDestroyed) return;
-   if (__instance.playerPhysics != null && __instance.playerPhysics.IsGrounded()) {
-    int sid = __instance.GetInstanceID();
-    PerkRuntime.DoubleJumpsLeft[sid] = PerkRuntime.Has(__instance.playerNumber, "gen_double_jump") ? 1 : 0;
+   int sid = __instance.GetInstanceID();
+   int pid = __instance.playerNumber;
+
+   // Restore paused cooldown timers during Bluetooth missile re-control!
+   Fix[] savedTimers;
+   if (PerkRuntime.BluetoothControllingPlayers.Contains(pid) && PerkRuntime.BluetoothSavedTimers.TryGetValue(sid, out savedTimers)) {
+    var timers = PerkRuntime.SlimeTimersField != null ? PerkRuntime.SlimeTimersField.GetValue(__instance) as Fix[] : null;
+    if (timers != null) {
+     int len = Math.Min(timers.Length, savedTimers.Length);
+     for (int i = 0; i < len; i++) timers[i] = savedTimers[i];
+    }
    }
+
+   if (__instance.playerPhysics != null && __instance.playerPhysics.IsGrounded()) {
+    PerkRuntime.DoubleJumpsLeft[sid] = PerkRuntime.Has(pid, "gen_double_jump") ? 1 : 0;
+   } else if (PerkRuntime.Has(pid, "spike_safe") && __instance.body != null && __instance.playerPhysics != null) {
+    // Home Spikes Unique: allow standing & jumping on your own spikes!
+    var spikes = UObj.FindObjectsOfType<SpikeAttack>();
+    Vec2 pPos = __instance.body.position;
+    Fix pRad = __instance.playerPhysics.radius;
+    for (int i = 0; i < spikes.Length; i++) {
+     var sp = spikes[i];
+     if (sp == null || sp.IsDestroyed || !sp.gameObject.activeInHierarchy) continue;
+     int owner;
+     if (!PerkRuntime.SpikeOwnerById.TryGetValue(sp.GetInstanceID(), out owner) || owner != pid) continue;
+     var hb = SpikeHbF != null ? SpikeHbF.GetValue(sp) as DPhysicsBox : sp.GetComponent<DPhysicsBox>();
+     if (hb == null || hb.IsDestroyed || !hb.enabled) continue;
+     Vec2 delta = pPos - hb.position;
+     Vec2 ext = hb.CalcExtents();
+     Fix localX = Vec2.Dot(delta, hb.right);
+     Fix localY = Vec2.Dot(delta, hb.up);
+     if (Fix.Abs(localX) <= ext.x + pRad && Fix.Abs(localY) <= ext.y + pRad) {
+      if (__instance.body.selfImposedVelocity.y <= Fix.Zero) {
+       __instance.body.selfImposedVelocity = new Vec2(__instance.body.selfImposedVelocity.x, Fix.Zero);
+       if (__instance.body.externalVelocity.y < Fix.Zero) __instance.body.externalVelocity = new Vec2(__instance.body.externalVelocity.x, Fix.Zero);
+       PerkRuntime.DoubleJumpsLeft[sid] = PerkRuntime.Has(pid, "gen_double_jump") ? 1 : 0;
+       var p = PlayerHandler.Get() != null ? PlayerHandler.Get().GetPlayer(pid) : null;
+       if (p != null && p.jumpButton_PressedThisFrame() && !PerkRuntime.DrowsyTimers.ContainsKey(pid)) {
+        EnsureBaseStats(__instance.playerPhysics);
+        Fix jStr = BaseJumpStr[__instance.playerPhysics.GetInstanceID()] * ComputeDynamicJumpMultiplier(__instance.playerPhysics, pid);
+        __instance.body.selfImposedVelocity = new Vec2(__instance.body.selfImposedVelocity.x, jStr);
+        AudioManager.Get().Play("jump");
+       }
+      }
+      break;
+     }
+    }
+   }
+  }
+
+  // Fluster Rare (Blink Gun): silenced players cannot cast abilities!
+  // Also block casting OTHER abilities while Bluetooth-controlling without Remote Pilot.
+  public static void SlimeCastablePostfix(SlimeController __instance, int __0, ref bool __result) {
+   if (!Plugin.Active || __instance == null || !__result) return;
+   int pid = __instance.playerNumber;
+   if (PerkRuntime.FlusterTimers.ContainsKey(pid)) {
+    __result = false;
+    return;
+   }
+   if (PerkRuntime.BluetoothControllingPlayers.Contains(pid) && !PerkRuntime.Has(pid, "missile_move")) {
+    __result = false;
+   }
+  }
+
+  public static bool SlimeEnterAbilityPrefix(SlimeController __instance) {
+   if (!Plugin.Active || __instance == null) return true;
+   int pid = __instance.playerNumber;
+   if (PerkRuntime.FlusterTimers.ContainsKey(pid)) return false;
+   return true;
+  }
+
+  // Swift Hands Rare (General): shorter ability animations (-25% / -50% / -100% instant), does NOT affect charging speed!
+  public static void FastAnimUpdatePostfix(SpriteAnimator __instance) {
+   if (!Plugin.Active || __instance == null || __instance.IsDestroyed || !__instance.gameObject.activeInHierarchy) return;
+   if (__instance.GetComponent<AbilityMonoBehaviour>() == null) return;
+   var holder = SaIdHolderF != null ? SaIdHolderF.GetValue(__instance) as IPlayerIdHolder : null;
+   int pid = holder != null ? holder.GetPlayerId() : 0;
+   if (pid <= 0) return;
+   double rawPct = PerkRuntime.Val(pid, "gen_fast_anim");
+   if (rawPct == 0.0) return;
+   if (GameTime.IsTimeStoppedFor(pid)) return;
+
+   // Only accelerate finite animations (animations with a swap target or completion callback), never infinite loops!
+   bool hasCallback = SaCallbackF != null && SaCallbackF.GetValue(__instance) != null;
+   bool hasPendingSwap = SaNextAnimF != null && SaNextAnimF.GetValue(__instance) != null && SaSwappedF != null && !(bool)SaSwappedF.GetValue(__instance);
+   if (!hasCallback && !hasPendingSwap) return;
+
+   // Exclude charging / channeling / sizing phases so Swift Hands never affects charging speed!
+   var bow = __instance.GetComponent<BowTransform>();
+   if (bow != null && BowIsLoadingF != null && (bool)BowIsLoadingF.GetValue(bow)) return;
+   var ti = __instance.GetComponent<ThrowItem2>();
+   if (ti != null && TiInLoopF != null && (bool)TiInLoopF.GetValue(ti)) return;
+   var met = __instance.GetComponent<MeteorSmash>();
+   if (met != null && MetStateF != null && Convert.ToInt32(MetStateF.GetValue(met)) == 2) return;
+   var roll = __instance.GetComponent<Roll>();
+   if (roll != null && RollChargingF != null && (bool)RollChargingF.GetValue(roll)) return;
+   var cs = __instance.GetComponent<CastSpell>();
+   if (cs != null && CastIsCastingF != null && !(bool)CastIsCastingF.GetValue(cs)) return;
+   var beam = __instance.GetComponent<Beam>();
+   if (beam != null && BeamStateF != null && Convert.ToInt32(BeamStateF.GetValue(beam)) == 0) return;
+   var plat = __instance.GetComponent<PlatformTransform>();
+   if (plat != null && PlatStateF != null && Convert.ToInt32(PlatStateF.GetValue(plat)) == 1) return;
+
+   double redPct = Math.Abs(rawPct);
+   if (redPct >= 99.5) {
+    // T3 (-100%): instant completion of the current finite animation!
+    object startAnim = SaCurAnimF != null ? SaCurAnimF.GetValue(__instance) : null;
+    object startCb = SaCallbackF != null ? SaCallbackF.GetValue(__instance) : null;
+    int guard = 0;
+    while (guard < 60 && __instance != null && !__instance.IsDestroyed && __instance.gameObject.activeInHierarchy) {
+     guard++;
+     __instance.UpdateAnimations();
+     object curAnim = SaCurAnimF != null ? SaCurAnimF.GetValue(__instance) : null;
+     object curCb = SaCallbackF != null ? SaCallbackF.GetValue(__instance) : null;
+     bool swappedNow = SaSwappedF != null && (bool)SaSwappedF.GetValue(__instance);
+     if (curAnim != startAnim || curCb != startCb || (hasPendingSwap && swappedNow)) break;
+    }
+    return;
+   }
+
+   double durFrac = Math.Max(0.05, 1.0 - redPct / 100.0);
+   double extraPerTick = (1.0 / durFrac) - 1.0; // T1 (-25%): +0.3333, T2 (-50%): +1.0
+   int id = __instance.GetInstanceID();
+   Fix acc;
+   PerkRuntime.FastAnimAccum.TryGetValue(id, out acc);
+   acc += PerkRuntime.FixFromDouble(extraPerTick);
+   object origAnim = SaCurAnimF != null ? SaCurAnimF.GetValue(__instance) : null;
+   int steps = 0;
+   while (acc >= Fix.One && steps < 12 && __instance != null && !__instance.IsDestroyed && __instance.gameObject.activeInHierarchy) {
+    acc -= Fix.One;
+    steps++;
+    __instance.UpdateAnimations();
+    if (SaCurAnimF != null && SaCurAnimF.GetValue(__instance) != origAnim) { acc = Fix.Zero; break; }
+   }
+   PerkRuntime.FastAnimAccum[id] = acc;
   }
 
   // Unified Cooldown Engine + Sandbox No-Cooldowns + Division-by-Zero Guard
@@ -443,6 +655,14 @@ namespace BoplDraft {
    if (!PerkRuntime.AbilityOwnerById.TryGetValue(id, out owner)) return;
    double mult = PerkRuntime.ComputeCooldownMultiplier(owner, wep);
    Fix scaled = __result * PerkRuntime.FixFromDouble(mult);
+   // Rock Panic Button Unique: exiting Rock early puts that use on 2x longer cooldown!
+   if (wep == "Rock" && PerkRuntime.RockPanicDoubleCdAbilityIds.Contains(id)) {
+    scaled = scaled * (Fix)2L;
+   }
+   // Revival Grace Period Rare: cooldown cannot go below 1s (except the first use)!
+   if (wep == "Revival" && PerkRuntime.Has(owner, "revive_grace") && PerkRuntime.ReviveUsedOncePlayers.Contains(owner)) {
+    if (scaled < Fix.One) scaled = Fix.One;
+   }
    // Clamp to tiny positive epsilon (0.05s) so 0-CD never triggers vanilla NaN or same-frame infinite re-enter!
    if (scaled < (Fix)0.05) scaled = (Fix)0.05;
    __result = scaled;
@@ -458,6 +678,9 @@ namespace BoplDraft {
    if (!Plugin.Active || __instance == null) return;
    int victimId = __instance.Id;
    int killerId = __0;
+   if (!__instance.IsAlive) {
+    PerkRuntime.TimeStopSavedCharge.Remove(victimId);
+   }
    if (killerId > 0 && killerId != victimId && PerkRuntime.AreEnemies(killerId, victimId)) {
     if (PerkRuntime.Has(killerId, "gen_scavenger")) {
      PerkRuntime.ResetAllCooldownsForPlayer(killerId);
@@ -465,16 +688,21 @@ namespace BoplDraft {
    }
   }
 
-  // Ensure 2s Round-Start Invincibility protects across any ability transform during the opening 2s!
+  // Ensure 2s Round-Start Invincibility & Revival Grace Period Invincibility protect across any ability transform!
   public static bool SpawnInvulnKillGuardPrefix(PlayerCollision __instance, int __0, bool __1, bool __2, CauseOfDeath __3, ref bool __result) {
    if (!Plugin.Active || __instance == null || __2) return true;
    int pid = PerkRuntime.GetCollisionPlayerId(__instance);
    if (pid <= 0) return true;
+   var sc = __instance.GetComponent<SlimeController>();
+   if (sc != null && PerkRuntime.ActiveDecoySlimes.Contains(sc.GetInstanceID())) return true;
    Fix rem;
    if (PerkRuntime.RoundSpawnInvulnTimers.TryGetValue(pid, out rem) && rem > Fix.Zero) {
-    var sc = __instance.GetComponent<SlimeController>();
-    if (sc != null && PerkRuntime.ActiveDecoySlimes.Contains(sc.GetInstanceID())) return true;
     __instance.SetInvulnerable(true, InvulnBits.RoundSpawn);
+    __result = false;
+    return false;
+   }
+   if (PerkRuntime.ReviveInvulnTimers.TryGetValue(pid, out rem) && rem > Fix.Zero) {
+    __instance.SetInvulnerable(true, InvulnBits.ReviveGrace);
     __result = false;
     return false;
    }

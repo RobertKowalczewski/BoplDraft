@@ -16,19 +16,28 @@ namespace BoplDraft {
   static readonly FieldInfo DashHitGroundF = AccessTools.Field(typeof(Dash), "hitGround");
   static readonly FieldInfo DashHitLocalF = AccessTools.Field(typeof(Dash), "HitGroundLocalPosition");
   static readonly FieldInfo DashPhysicsF = AccessTools.Field(typeof(Dash), "physics");
+  static readonly FieldInfo DashSmearF = AccessTools.Field(typeof(Dash), "SmearFrame");
 
   static readonly FieldInfo RollColF = AccessTools.Field(typeof(Roll), "playerCol");
   static readonly FieldInfo RollInfoF = AccessTools.Field(typeof(Roll), "playerInfo");
   static readonly FieldInfo RollPhyF = AccessTools.Field(typeof(Roll), "playerPhysics");
+  static readonly FieldInfo RollBodyF = AccessTools.Field(typeof(Roll), "body");
+  static readonly FieldInfo RollHurtBoxF = AccessTools.Field(typeof(Roll), "hurtBox");
   static readonly FieldInfo RollTimeRelF = AccessTools.Field(typeof(Roll), "timeSinceRelease");
   static readonly FieldInfo RollMovingRightF = AccessTools.Field(typeof(Roll), "movingRight");
   static readonly FieldInfo RollHasChargedF = AccessTools.Field(typeof(Roll), "hasCharged");
   static readonly FieldInfo RollIsChargingF = AccessTools.Field(typeof(Roll), "isCharging");
+  static readonly FieldInfo RollJumpUpF = AccessTools.Field(typeof(Roll), "jumpButtonHasBeenUp");
+  static readonly FieldInfo RollHopBufF = AccessTools.Field(typeof(Roll), "platformHopBuffer");
   static readonly MethodInfo RollReleaseDashM = AccessTools.Method(typeof(Roll), "ReleaseDash");
 
   static readonly FieldInfo RockBodyF = AccessTools.Field(typeof(BounceBall), "body");
   static readonly FieldInfo RockInfoF = AccessTools.Field(typeof(BounceBall), "playerInfo");
   static readonly FieldInfo RockCircleF = AccessTools.Field(typeof(BounceBall), "collisionCircle");
+  static readonly FieldInfo RockPlayerF = AccessTools.Field(typeof(BounceBall), "player");
+  static readonly FieldInfo RockAbilityF = AccessTools.Field(typeof(BounceBall), "ability");
+  static readonly FieldInfo RockIsExitingF = AccessTools.Field(typeof(BounceBall), "IsExiting");
+  static readonly FieldInfo RockTimeActF = AccessTools.Field(typeof(BounceBall), "timeSinceActivation");
 
   static readonly FieldInfo DrillBodyF = AccessTools.Field(typeof(Drill), "body");
   static readonly FieldInfo DrillInfoF = AccessTools.Field(typeof(Drill), "playerInfo");
@@ -56,6 +65,7 @@ namespace BoplDraft {
 
   static readonly Dictionary<int, Fix> BaseDashLen = new Dictionary<int, Fix>();
   static readonly Dictionary<int, Fix> BaseDashLeave = new Dictionary<int, Fix>();
+  static readonly Dictionary<int, Fix> BaseDashPause = new Dictionary<int, Fix>();
   static readonly Dictionary<int, Fix> BaseRollCharge = new Dictionary<int, Fix>();
   static readonly Dictionary<int, Fix> BaseRockDur = new Dictionary<int, Fix>();
   static readonly Dictionary<int, Fix> BaseRockBounce = new Dictionary<int, Fix>();
@@ -66,7 +76,7 @@ namespace BoplDraft {
   static readonly Dictionary<int, Fix> BaseTpRad = new Dictionary<int, Fix>();
 
   public static void ResetCaches() {
-   BaseDashLen.Clear(); BaseDashLeave.Clear(); BaseRollCharge.Clear();
+   BaseDashLen.Clear(); BaseDashLeave.Clear(); BaseDashPause.Clear(); BaseRollCharge.Clear();
    BaseRockDur.Clear(); BaseRockBounce.Clear();
    BaseDrillStr.Clear(); BaseDrillRot.Clear(); BaseDrillRotAir.Clear();
    BaseHookSpd.Clear(); BaseTpRad.Clear();
@@ -80,12 +90,16 @@ namespace BoplDraft {
 
    // Roll
    h.Patch(AccessTools.Method(typeof(Roll), "OnEnterAbility"), null, new HarmonyMethod(typeof(WeaponPerks_Mobility), "RollEnterPostfix"));
+   h.Patch(AccessTools.Method(typeof(Roll), "ReleaseDash"), null, new HarmonyMethod(typeof(WeaponPerks_Mobility), "RollReleaseDashPostfix"));
+   h.Patch(AccessTools.Method(typeof(Roll), "OldUpdate"), new HarmonyMethod(typeof(WeaponPerks_Mobility), "RollOldUpdatePrefix"), null);
    h.Patch(AccessTools.Method(typeof(Roll), "ExitAbility", new Type[] { typeof(AbilityExitInfo) }), new HarmonyMethod(typeof(WeaponPerks_Mobility), "RollExitPrefix"), null);
 
    // Rock
    h.Patch(AccessTools.Method(typeof(BounceBall), "OnEnterAbility"), null, new HarmonyMethod(typeof(WeaponPerks_Mobility), "RockEnterPostfix"));
+   h.Patch(AccessTools.Method(typeof(BounceBall), "LateUpdateSim"), new HarmonyMethod(typeof(WeaponPerks_Mobility), "RockLateUpdatePrefix"), null);
    h.Patch(AccessTools.Method(typeof(BounceBall), "OnCollide"), null, new HarmonyMethod(typeof(WeaponPerks_Mobility), "RockCollidePostfix"));
    h.Patch(AccessTools.Method(typeof(BounceBall), "EnterAbilityClearRope"), new HarmonyMethod(typeof(WeaponPerks_Mobility), "RockClearRopePrefix"), null);
+   h.Patch(AccessTools.Method(typeof(PlayerCollision), "KillPlayerOnCollision"), new HarmonyMethod(typeof(WeaponPerks_Mobility), "MobilityCloneCollisionPrefix"), null);
 
    // Drill
    h.Patch(AccessTools.Method(typeof(Drill), "OnEnterAbility"), null, new HarmonyMethod(typeof(WeaponPerks_Mobility), "DrillEnterPostfix"));
@@ -118,9 +132,10 @@ namespace BoplDraft {
     var d = go.GetComponent<Dash>();
     if (d != null) {
      int id = d.GetInstanceID();
-     if (!BaseDashLen.ContainsKey(id)) { BaseDashLen[id] = d.dashLength; BaseDashLeave[id] = d.leaveSpeed; }
-     d.dashLength = BaseDashLen[id] * PerkRuntime.IncreaseFix(pid, "dash_length");
+     if (!BaseDashLen.ContainsKey(id)) { BaseDashLen[id] = d.dashLength; BaseDashLeave[id] = d.leaveSpeed; BaseDashPause[id] = d.pauseLength; }
+     d.dashLength = PerkRuntime.Has(pid, "dash_infinite") ? (Fix)260L : (BaseDashLen[id] * PerkRuntime.IncreaseFix(pid, "dash_length"));
      d.leaveSpeed = BaseDashLeave[id] * PerkRuntime.IncreaseFix(pid, "dash_exit_speed");
+     d.pauseLength = BaseDashPause[id] * PerkRuntime.ReductionFix(pid, "gen_fast_anim", 0.0);
     }
    } else if (wep == "Roll") {
     var r = go.GetComponent<Roll>();
@@ -217,8 +232,15 @@ namespace BoplDraft {
    } else if (PerkRuntime.Has(pid, "dash_phase")) {
     endPos = body.position;
    } else {
-    endPos = __state + dir * __instance.dashLength;
+    Fix effLen = PerkRuntime.Has(pid, "dash_infinite") ? (Fix)80L : __instance.dashLength;
+    endPos = __state + dir * effLen;
     if (endPos.y < SceneBounds.WaterHeight) endPos.y = SceneBounds.WaterHeight;
+    if (PerkRuntime.Has(pid, "dash_infinite") && DashSmearF != null) {
+     var sm = DashSmearF.GetValue(__instance) as SpriteRenderer;
+     if (sm != null && sm.transform.localScale.y > 90f) {
+      sm.transform.localScale = new Vector3(1f, 90f, 1f);
+     }
+    }
    }
 
    // Afterimage Slash Unique: slice/destroy nearby projectiles along dash line!
@@ -265,12 +287,23 @@ namespace BoplDraft {
    }
   }
 
-  public static void DashExitPrefix(Dash __instance, AbilityExitInfo __0) {
+  public static void DashExitPrefix(Dash __instance, ref AbilityExitInfo __0) {
    if (!Plugin.Active || __instance == null) return;
    var col = DashColF.GetValue(__instance) as PlayerCollision;
    PerkRuntime.SetCustomInvulnerable(col, InvulnBits.Dash, false);
    var info = (PlayerInfo)DashInfoF.GetValue(__instance);
    int pid = info.playerId;
+   // Mach Speed Unique: if dashing downward into water with no obstacle hit, let it plunge into the water and die!
+   if (PerkRuntime.Has(pid, "dash_infinite") && !__0.isGrounded && !Constants.isSpaceLevel) {
+    var hitG = DashHitGroundF.GetValue(__instance) as StickyRoundedRectangle;
+    var body = DashBodyF.GetValue(__instance) as PlayerBody;
+    Vec2 dir = (Vec2)DashInputF.GetValue(__instance);
+    if ((hitG == null || hitG.IsDestroyed) && dir.y < Fix.Zero && body != null && body.position.y <= SceneBounds.WaterHeight + (Fix)0.2) {
+     Vec2 drownPos = new Vec2(body.position.x, SceneBounds.WaterHeight - (Fix)4L);
+     body.position = drownPos;
+     __0.position = drownPos;
+    }
+   }
    var sc = info.slimeController;
    if (sc == null) return;
    int sid = sc.GetInstanceID();
@@ -315,6 +348,79 @@ namespace BoplDraft {
    if (PerkRuntime.Has(pid, "roll_invinc")) {
     var col = RollColF.GetValue(__instance) as PlayerCollision;
     PerkRuntime.SetCustomInvulnerable(col, InvulnBits.Roll, true);
+   }
+  }
+
+  // Sonic Shadow Unique: spawn a temporary killable clone rolling in the opposite direction!
+  public static void RollReleaseDashPostfix(Roll __instance) {
+   if (!Plugin.Active || __instance == null || __instance.IsDestroyed) return;
+   int rid = __instance.GetInstanceID();
+   if (PerkRuntime.SonicShadowRolls.Contains(rid)) return;
+   var info = (PlayerInfo)RollInfoF.GetValue(__instance);
+   int pid = info.playerId;
+   if (pid <= 0 || !PerkRuntime.Has(pid, "roll_clone")) return;
+   var phy = RollPhyF != null ? RollPhyF.GetValue(__instance) as PlayerPhysics : null;
+   var body = RollBodyF != null ? RollBodyF.GetValue(__instance) as PlayerBody : null;
+   var ground = phy != null ? phy.getAttachedGround() : null;
+   if (body == null || phy == null || ground == null || ground.IsDestroyed) return;
+   NamedSprite ns;
+   if (!Plugin.Native.TryGetValue("Roll", out ns) || ns.associatedGameObject == null) return;
+
+   try {
+    bool origRight = (bool)RollMovingRightF.GetValue(__instance);
+    bool cloneRight = !origRight;
+    var cloneGo = FixTransform.InstantiateFixed(ns.associatedGameObject, body.position);
+    if (cloneGo == null) return;
+    var cloneAb = cloneGo.GetComponent<Ability>();
+    var cloneRoll = cloneGo.GetComponent<Roll>();
+    if (cloneAb == null || cloneRoll == null) { Updater.DestroyFix(cloneGo); return; }
+
+    int crid = cloneRoll.GetInstanceID();
+    PerkRuntime.SonicShadowRolls.Add(crid);
+    PerkRuntime.SonicShadowOwnerByRoll[crid] = pid;
+
+    PlayerInfo cInfo = info;
+    cInfo.position = body.position;
+    cInfo.rotation = body.rotation;
+    cInfo.isGrounded = true;
+    cInfo.currentlyAttachedGround = ground;
+    cInfo.groundedLocalPosition = phy.LocalPlatformPos;
+    cInfo.isFacingRight = cloneRight;
+    cInfo.radius = phy.radius;
+    cInfo.selfImposedVelocity = Vec2.zero;
+    cInfo.externalVelocity = Vec2.zero;
+    cInfo.slimeController = null;
+    cInfo.ropeBody = null;
+
+    cloneAb.EnterAbility(cInfo, delegate(AbilityExitInfo exitInfo) {
+     PerkRuntime.SonicShadowRolls.Remove(crid);
+     PerkRuntime.SonicShadowOwnerByRoll.Remove(crid);
+     if (cloneGo != null) Updater.DestroyFix(cloneGo);
+    });
+
+    RollMovingRightF.SetValue(cloneRoll, cloneRight);
+    int dirSign = cloneRight ? -1 : 1;
+    cloneRoll.transform.localScale = new Vector3(Mathf.Abs(cloneRoll.transform.localScale.y) * dirSign, cloneRoll.transform.localScale.y, cloneRoll.transform.localScale.z);
+    RollHasChargedF.SetValue(cloneRoll, true);
+    if (RollReleaseDashM != null) RollReleaseDashM.Invoke(cloneRoll, null);
+    else RollIsChargingF.SetValue(cloneRoll, false);
+    RollTimeRelF.SetValue(cloneRoll, (Fix)RollTimeRelF.GetValue(__instance));
+
+    // Prevent caster and clone from colliding with each other while rolling
+    var origCol = RollColF.GetValue(__instance) as PlayerCollision;
+    var cloneCol = RollColF.GetValue(cloneRoll) as PlayerCollision;
+    var origHb = RollHurtBoxF != null ? RollHurtBoxF.GetValue(__instance) as IPhysicsCollider : null;
+    var cloneHb = RollHurtBoxF != null ? RollHurtBoxF.GetValue(cloneRoll) as IPhysicsCollider : null;
+    if (origCol != null && cloneHb != null) origCol.IgnoreCollider(cloneHb, PlayerCollision.IgnoreColliderInd.roll);
+    if (cloneCol != null && origHb != null) cloneCol.IgnoreCollider(origHb, PlayerCollision.IgnoreColliderInd.roll);
+   } catch (Exception e) { Plugin.Diagnostic("SonicShadow spawn failed: " + e.Message); }
+  }
+
+  // Keep Sonic Shadow clones rolling smoothly even if the real player jumps out of their Roll!
+  public static void RollOldUpdatePrefix(Roll __instance) {
+   if (!Plugin.Active || __instance == null) return;
+   if (PerkRuntime.SonicShadowRolls.Contains(__instance.GetInstanceID()) && RollJumpUpF != null) {
+    RollJumpUpF.SetValue(__instance, false);
    }
   }
 
@@ -389,6 +495,10 @@ namespace BoplDraft {
    if (!Plugin.Active || __instance == null) return;
    var info = (PlayerInfo)RockInfoF.GetValue(__instance);
    int pid = info.playerId;
+   int rid = __instance.GetInstanceID();
+   PerkRuntime.RockButtonReleased[rid] = false;
+   var ab = RockAbilityF != null ? RockAbilityF.GetValue(__instance) as Ability : __instance.GetComponent<Ability>();
+   if (ab != null) PerkRuntime.RockPanicDoubleCdAbilityIds.Remove(ab.GetInstanceID());
    ApplyStatic(__instance.gameObject, pid, "Rock");
    var body = RockBodyF.GetValue(__instance) as BoplBody;
    if (body != null) {
@@ -408,13 +518,120 @@ namespace BoplDraft {
      body.Scale = target;
     }
    }
-   // Growing Stone Unique: permanently grow player by +1 stage for rest of round
-   if (PerkRuntime.Has(pid, "rock_perm_grow")) {
+   bool isClone = PerkRuntime.RockClones.Contains(rid);
+   // Growing Stone Unique: permanently grow player by +1 stage for rest of round (only for real Rock, not clone!)
+   if (!isClone && PerkRuntime.Has(pid, "rock_perm_grow")) {
     var p = PlayerHandler.Get().GetPlayer(pid);
     if (p != null) {
      p.Scale = p.Scale + PerkRuntime.GrowthStageDelta(1);
     }
    }
+
+   // Twin Boulder Unique: spawn a temporary Rock clone with the exact same velocity vector that disappears when it runs out!
+   if (!isClone && PerkRuntime.Has(pid, "rock_clone") && body != null) {
+    NamedSprite ns;
+    if (Plugin.Native.TryGetValue("Rock", out ns) && ns.associatedGameObject != null) {
+     try {
+      Vec2 spawnPos = body.position + new Vec2((Fix)0.14, (Fix)0.04);
+      var cloneGo = FixTransform.InstantiateFixed(ns.associatedGameObject, spawnPos);
+      if (cloneGo != null) {
+       var cloneAb = cloneGo.GetComponent<Ability>();
+       var cloneBb = cloneGo.GetComponent<BounceBall>();
+       if (cloneAb != null && cloneBb != null) {
+        int cbid = cloneBb.GetInstanceID();
+        PerkRuntime.RockClones.Add(cbid);
+        PerkRuntime.RockCloneOwnerById[cbid] = pid;
+        PlayerInfo cInfo = info;
+        cInfo.position = spawnPos;
+        cInfo.isGrounded = false;
+        cInfo.currentlyAttachedGround = null;
+        cInfo.ropeBody = null;
+        cInfo.slimeController = null;
+        cInfo.selfImposedVelocity = body.velocity;
+        cInfo.externalVelocity = Vec2.zero;
+        cloneAb.EnterAbility(cInfo, delegate(AbilityExitInfo exitInfo) {
+         PerkRuntime.RockClones.Remove(cbid);
+         PerkRuntime.RockCloneOwnerById.Remove(cbid);
+         if (cloneGo != null) Updater.DestroyFix(cloneGo);
+        });
+        cloneBb.maxDuration = __instance.maxDuration;
+        cloneBb.IsCancellable = false;
+        var cloneBody = RockBodyF.GetValue(cloneBb) as BoplBody;
+        if (cloneBody != null) {
+         cloneBody.position = spawnPos;
+         cloneBody.velocity = body.velocity;
+         cloneBody.Scale = body.Scale;
+        }
+       } else {
+        Updater.DestroyFix(cloneGo);
+       }
+      }
+     } catch (Exception e) { Plugin.Diagnostic("RockClone spawn failed: " + e.Message); }
+    }
+   }
+  }
+
+  // Panic Button Unique: pressing Rock button again exits Rock form early, putting Rock on 2x cooldown!
+  public static void RockLateUpdatePrefix(BounceBall __instance) {
+   if (!Plugin.Active || __instance == null || __instance.IsDestroyed) return;
+   int rid = __instance.GetInstanceID();
+   if (PerkRuntime.RockClones.Contains(rid)) return;
+   var info = (PlayerInfo)RockInfoF.GetValue(__instance);
+   int pid = info.playerId;
+   if (pid <= 0 || !PerkRuntime.Has(pid, "rock_panic")) return;
+   var player = RockPlayerF != null ? RockPlayerF.GetValue(__instance) as Player : PlayerHandler.Get().GetPlayer(pid);
+   if (player == null) return;
+   bool isDown = player.AbilityButtonIsDown(info.AbilityButtonUsedIndex012);
+   bool wasReleased;
+   PerkRuntime.RockButtonReleased.TryGetValue(rid, out wasReleased);
+   if (!isDown) {
+    PerkRuntime.RockButtonReleased[rid] = true;
+    return;
+   }
+   bool isExiting = RockIsExitingF != null && (bool)RockIsExitingF.GetValue(__instance);
+   if (wasReleased && !isExiting) {
+    if (RockTimeActF != null) RockTimeActF.SetValue(__instance, __instance.maxDuration + Fix.One);
+    var ab = RockAbilityF != null ? RockAbilityF.GetValue(__instance) as Ability : __instance.GetComponent<Ability>();
+    if (ab != null) PerkRuntime.RockPanicDoubleCdAbilityIds.Add(ab.GetInstanceID());
+   }
+  }
+
+  // Prevent Sonic Shadow clone & caster from colliding with each other while rolling,
+  // and prevent temporary Twin Boulder Rock clone from killing its own owner!
+  public static bool MobilityCloneCollisionPrefix(PlayerCollision __instance, CollisionInformation __0, ref bool __result) {
+   if (!Plugin.Active || __instance == null || __0.colliderPP.fixTrans == null) return true;
+   int victimPid = __instance.GetPlayerId();
+   var atkGo = __0.colliderPP.fixTrans.gameObject;
+   if (atkGo == null) return true;
+
+   var atkRoll = atkGo.GetComponent<Roll>();
+   if (atkRoll != null) {
+    int owner;
+    if (PerkRuntime.SonicShadowOwnerByRoll.TryGetValue(atkRoll.GetInstanceID(), out owner) && owner == victimPid) {
+     __result = false;
+     return false;
+    }
+   }
+   var vicRoll = __instance.GetComponent<Roll>();
+   if (vicRoll != null) {
+    int owner;
+    if (PerkRuntime.SonicShadowOwnerByRoll.TryGetValue(vicRoll.GetInstanceID(), out owner)) {
+     var atkHolder = atkGo.GetComponent<IPlayerIdHolder>();
+     if (atkHolder != null && atkHolder.GetPlayerId() == owner && atkGo.GetComponent<Roll>() != null) {
+      __result = false;
+      return false;
+     }
+    }
+   }
+   var atkRock = atkGo.GetComponent<BounceBall>();
+   if (atkRock != null) {
+    int owner;
+    if (PerkRuntime.RockCloneOwnerById.TryGetValue(atkRock.GetInstanceID(), out owner) && owner == victimPid) {
+     __result = false;
+     return false;
+    }
+   }
+   return true;
   }
 
   // Pinball Rock Rare (+40%/+80%/+120% bounce strength): apply lively pinball bounce impulse on wall/object collisions!
@@ -956,17 +1173,47 @@ namespace BoplDraft {
    var ft = BoundsFixTransF != null ? BoundsFixTransF.GetValue(__instance) as FixTransform : __instance.GetComponent<FixTransform>();
    if (ft == null) return true;
 
-   // Check if actually outside bounds
+   // Check if actually outside bounds (exact match to DestroyIfOutsideSceneBounds.UpdateSim)
    Vec2 pos = ft.position;
-   Fix waterY = SceneBounds.WaterHeight;
+   Fix botY = Constants.isSpaceLevel ? SceneBounds.Camera_YMin : SceneBounds.WaterHeight;
    Fix topY = SceneBounds.BlastZone_YMax;
-   Fix leftX = -SceneBounds.BlastZone_XMax;
+   Fix leftX = SceneBounds.BlastZone_XMin;
    Fix rightX = SceneBounds.BlastZone_XMax;
-   bool outBottom = __instance.DestroyIfTooFarY && pos.y < waterY;
+   bool outBottom = __instance.DestroyIfTooFarY && pos.y < botY;
    bool outTop = __instance.DestroyIfTooFarY && !__instance.DoNotDestroyUp && pos.y > topY;
    bool outLeft = __instance.DestroyIfTooFarX && pos.x < leftX;
    bool outRight = __instance.DestroyIfTooFarX && pos.x > rightX;
    if (!outBottom && !outTop && !outLeft && !outRight) return true;
+
+   // 0. Collision Detection Unique (Roll): reverse rolling direction when hitting a stage kill edge instead of dying!
+   var roll = __instance.GetComponent<Roll>();
+   if (roll != null && !roll.IsDestroyed && roll.gameObject.activeInHierarchy) {
+    bool isCharging = RollIsChargingF != null && (bool)RollIsChargingF.GetValue(roll);
+    if (!isCharging) {
+     var info = (PlayerInfo)RollInfoF.GetValue(roll);
+     if (PerkRuntime.Has(info.playerId, "roll_edge_bounce")) {
+      int rid = roll.GetInstanceID();
+      int lastFlip;
+      if (!PerkRuntime.RollEdgeBounceLastTick.TryGetValue(rid, out lastFlip) || Updater.SimulationTicks - lastFlip >= 4) {
+       PerkRuntime.RollEdgeBounceLastTick[rid] = Updater.SimulationTicks;
+       bool mr = !(bool)RollMovingRightF.GetValue(roll);
+       RollMovingRightF.SetValue(roll, mr);
+       int dirSign = mr ? -1 : 1;
+       roll.transform.localScale = new Vector3(Mathf.Abs(roll.transform.localScale.y) * dirSign, roll.transform.localScale.y, roll.transform.localScale.z);
+       var phy = RollPhyF != null ? RollPhyF.GetValue(roll) as PlayerPhysics : null;
+       var rBody = RollBodyF != null ? RollBodyF.GetValue(roll) as PlayerBody : null;
+       if (phy != null && rBody != null && phy.IsGrounded()) {
+        var hopBuf = RollHopBufF != null ? RollHopBufF.GetValue(roll) as int[] : new int[4];
+        if (hopBuf == null) hopBuf = new int[4];
+        Fix nudgeSpd = mr ? (Fix)24L : (Fix)(-24L);
+        phy.MoveAlongCurrentPlatFormSwapIfBlocked(rBody, phy.radius, nudgeSpd, (Fix)0.06, ref hopBuf);
+        phy.AlignToGround();
+       }
+      }
+      return false;
+     }
+    }
+   }
 
    // 1. Portal Boulder Unique (Rock): wrap to opposite side!
    var rock = __instance.GetComponent<BounceBall>();
@@ -975,7 +1222,7 @@ namespace BoplDraft {
     if (PerkRuntime.Has(info.playerId, "rock_wrap")) {
      Vec2 newPos = pos;
      if (outBottom) newPos.y = topY - (Fix)2L;
-     else if (outTop) newPos.y = waterY + (Fix)2L;
+     else if (outTop) newPos.y = botY + (Fix)2L;
      if (outLeft) newPos.x = rightX - (Fix)2L;
      else if (outRight) newPos.x = leftX + (Fix)2L;
      ft.position = newPos;

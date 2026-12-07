@@ -16,9 +16,14 @@ namespace BoplDraft {
 
   static readonly FieldInfo QtLifeSpanF = AccessTools.Field(typeof(QuantumTunnel), "LifeSpan");
   static readonly FieldInfo QtAgeF = AccessTools.Field(typeof(QuantumTunnel), "age");
-
+  static readonly FieldInfo QtInitF = AccessTools.Field(typeof(QuantumTunnel), "IsInitialized");
+  static readonly FieldInfo QtVictimF = AccessTools.Field(typeof(QuantumTunnel), "Victim");
   static readonly FieldInfo ScaleMaxDistF = AccessTools.Field(typeof(ShootScaleChange), "maxDistance");
   static readonly FieldInfo ScaleRayPartF = AccessTools.Field(typeof(ShootScaleChange), "rayParticle");
+  static readonly MethodInfo ScaleSpawnRayM = AccessTools.Method(typeof(ShootScaleChange), "spawnRayCastEffect");
+  static readonly FieldInfo SlimeScaleDiffF = AccessTools.Field(typeof(SlimeController), "scaleDiffBeforeNomNom");
+  static readonly FieldInfo SlimeScaleIncF = AccessTools.Field(typeof(SlimeController), "scaleIncreaseOnNom");
+  static readonly FieldInfo PhyBodyF = AccessTools.Field(typeof(PlayerPhysics), "body");
 
   static readonly FieldInfo DupeMaxDistF = AccessTools.Field(typeof(ShootDuplicator), "maxDistance");
   static readonly FieldInfo DupeRayPartF = AccessTools.Field(typeof(ShootDuplicator), "rayParticle");
@@ -69,6 +74,7 @@ namespace BoplDraft {
 
    // Growth & Shrink Ray
    h.Patch(AccessTools.Method(typeof(ShootScaleChange), "Shoot"), new HarmonyMethod(typeof(WeaponPerks_RaysAndBeams), "ScaleShootPrefix"), null);
+   h.Patch(AccessTools.Method(typeof(ShootScaleChange), "ApplyScaleChange"), new HarmonyMethod(typeof(WeaponPerks_RaysAndBeams), "ScaleApplyPrefix"), null);
    h.Patch(AccessTools.Method(typeof(ScaleChanger), "Init"), null, new HarmonyMethod(typeof(WeaponPerks_RaysAndBeams), "ScaleChangerInitPostfix"));
 
    // Duplicator
@@ -379,7 +385,7 @@ namespace BoplDraft {
   }
 
   // Identity Theft Unique: hitting a player with Blink Gun swaps weapons & perks between shooter and target for 10s
-  // WITHOUT blinking / disappearing the target!
+  // AND still blinks / disappears the target as normal!
   public static bool BlinkObjectPrefix(ShootQuantum __instance, RaycastInformation __0, Vec2 __1, Vec2 __2, Vec2 __3, ref bool __4, int __5, bool __6) {
    if (!Plugin.Active || __instance == null || __5 <= 0) return true;
    if (__0.layer != LayerMask.NameToLayer("Player") || __0.pp.fixTrans == null) return true;
@@ -389,21 +395,11 @@ namespace BoplDraft {
    int victimId = holder != null ? holder.GetPlayerId() : 0;
    if (victimId <= 0 || victimId == __5) return true;
 
-   // Draw normal Blink Gun ray hit visual when not already drawn by RunMultiBounceBlink
-   if (!insideModRay && QuantumSpawnRayM != null) {
-    try {
-     QuantumSpawnRayM.Invoke(__instance, new object[] { (Vector2)__1, (Vector2)__2, (float)__0.nearDist, true, __3, false });
-    } catch { }
-   }
-   if (QuantumAbilityF != null && QuantumPlayerCdF != null) {
-    var ab = QuantumAbilityF.GetValue(__instance) as Ability;
-    if (ab != null) ab.Cooldown = (Fix)QuantumPlayerCdF.GetValue(__instance);
-   }
    Fix swapDur = PerkRuntime.FixFromDouble(PerkRuntime.Val(__5, "blink_impersonate"));
    if (swapDur <= Fix.Zero) swapDur = (Fix)10L;
    StartBuildSwap(__5, victimId, swapDur, __instance.gameObject, victimGo);
-   __4 = true;
-   return false;
+   // Return true so vanilla BlinkObject proceeds and blinks/disappears the hit player normally!
+   return true;
   }
 
   public static void QuantumInitPrefix(QuantumTunnel __instance, GameObject __0, ref Fix __1, bool __3) {
@@ -435,14 +431,45 @@ namespace BoplDraft {
   public static void QuantumUpdatePrefix(QuantumTunnel __instance) {
    if (!Plugin.Active || __instance == null || __instance.IsDestroyed) return;
    int qid = __instance.GetInstanceID();
-   if (!PerkRuntime.NonPlayerQuantum.Contains(qid)) return;
    int pid;
    if (!PerkRuntime.QuantumOwnerById.TryGetValue(qid, out pid)) return;
-   if (!PerkRuntime.Has(pid, "blink_permanent")) return;
-   List<QuantumTunnel> q;
-   if (PerkRuntime.PermanentBlinkQueues.TryGetValue(pid, out q) && q.Contains(__instance)) {
-    // Keep age frozen at 0.2s so object never returns on timer while inside the vault!
-    if (QtAgeF != null) QtAgeF.SetValue(__instance, (Fix)0.2);
+
+   // Void Vault Rare: freeze non-player objects inside vault
+   if (PerkRuntime.NonPlayerQuantum.Contains(qid)) {
+    if (!PerkRuntime.Has(pid, "blink_permanent")) return;
+    List<QuantumTunnel> q;
+    if (PerkRuntime.PermanentBlinkQueues.TryGetValue(pid, out q) && q.Contains(__instance)) {
+     // Keep age frozen at 0.2s so object never returns on timer while inside the vault!
+     if (QtAgeF != null) QtAgeF.SetValue(__instance, (Fix)0.2);
+    }
+    return;
+   }
+
+   // Fluster Rare (cannot use abilities for 3/5/7s) & Drowsy Rare (cannot move for 2/3/4s) when blinked player reappears!
+   bool isInit = QtInitF != null && (bool)QtInitF.GetValue(__instance);
+   if (isInit && QtAgeF != null && QtLifeSpanF != null && QtVictimF != null) {
+    Fix age = (Fix)QtAgeF.GetValue(__instance);
+    Fix life = (Fix)QtLifeSpanF.GetValue(__instance);
+    if (age > life) {
+     var vicGo = QtVictimF.GetValue(__instance) as GameObject;
+     var holder = vicGo != null ? vicGo.GetComponent<IPlayerIdHolder>() : null;
+     int vicPid = holder != null ? holder.GetPlayerId() : 0;
+     if (vicPid > 0 && vicPid != pid) {
+      if (PerkRuntime.Has(pid, "blink_silence")) {
+       Fix dur = PerkRuntime.FixFromDouble(PerkRuntime.Val(pid, "blink_silence"));
+       Fix cur;
+       PerkRuntime.FlusterTimers.TryGetValue(vicPid, out cur);
+       PerkRuntime.FlusterTimers[vicPid] = Fix.Max(cur, dur);
+      }
+      if (PerkRuntime.Has(pid, "blink_root")) {
+       Fix dur = PerkRuntime.FixFromDouble(PerkRuntime.Val(pid, "blink_root"));
+       Fix cur;
+       PerkRuntime.DrowsyTimers.TryGetValue(vicPid, out cur);
+       PerkRuntime.DrowsyTimers[vicPid] = Fix.Max(cur, dur);
+      }
+     }
+     PerkRuntime.QuantumOwnerById.Remove(qid);
+    }
    }
   }
 
@@ -677,6 +704,71 @@ namespace BoplDraft {
     }
    }
    hasFired = true;
+  }
+
+  // Virtual Stomach Unique (Shrink Ray eats edible players) & Centrifugal Force Unique (Growth Ray knocks players off hit platform outwards)!
+  public static bool ScaleApplyPrefix(ShootScaleChange __instance, RaycastInformation __0, Vec2 __1, Vec2 __2, ref bool __3, int __4) {
+   if (!Plugin.Active || __instance == null || __4 <= 0 || __0.pp.fixTrans == null) return true;
+   bool isGrow = __instance.blackHoleGrowthInverse01 > Fix.Zero;
+
+   // Centrifugal Force Unique (Growth Ray): hitting a platform knocks back everyone standing on it outwards!
+   if (isGrow && PerkRuntime.Has(__4, "grow_knockback") && __0.layer == LayerMask.NameToLayer("wall")) {
+    var srr = __0.pp.fixTrans.GetComponent<StickyRoundedRectangle>();
+    if (srr != null && !srr.IsDestroyed) {
+     var phys = UObj.FindObjectsOfType<PlayerPhysics>();
+     for (int i = 0; i < phys.Length; i++) {
+      var phy = phys[i];
+      if (phy == null || phy.IsDestroyed || !phy.gameObject.activeInHierarchy) continue;
+      if (!phy.IsGrounded() || phy.getAttachedGround() != srr) continue;
+      var pb = PhyBodyF != null ? PhyBodyF.GetValue(phy) as PlayerBody : phy.GetPlayerBody();
+      if (pb == null || pb.IsDestroyed) continue;
+      Vec2 outDir = srr.currentNormal(pb.position);
+      if (outDir == Vec2.zero) outDir = Vec2.NormalizedSafe(pb.position - __0.pp.fixTrans.position);
+      if (outDir == Vec2.zero) outDir = Vec2.up;
+      phy.UnGround(true, false);
+      pb.externalVelocity += outDir * (Fix)34L;
+     }
+    }
+    return true;
+   }
+
+   // Virtual Stomach Unique (Shrink Ray): if you can eat a player, shooting them with Shrink Ray immediately eats them!
+   if (!isGrow && PerkRuntime.Has(__4, "shrink_eat") && __0.layer == LayerMask.NameToLayer("Player")) {
+    var vicGo = __0.pp.fixTrans.gameObject;
+    var vicCol = vicGo != null ? vicGo.GetComponent<PlayerCollision>() : null;
+    if (vicCol == null || vicCol.IsDestroyed || vicCol.IsInvulnerable) return true;
+    int vicPid = vicCol.GetPlayerId();
+    if (vicPid <= 0 || vicPid == __4 || !PerkRuntime.AreEnemies(__4, vicPid)) return true;
+    var ph = PlayerHandler.Get();
+    var caster = ph != null ? ph.GetPlayer(__4) : null;
+    if (caster == null) return true;
+
+    Fix scaleDiffReq = (Fix)0.49;
+    Fix scaleInc = (Fix)0.2;
+    var allSlimes = Resources.FindObjectsOfTypeAll<SlimeController>();
+    for (int i = 0; i < allSlimes.Length; i++) {
+     var sc = allSlimes[i];
+     if (sc == null || sc.IsDestroyed || !sc.gameObject.scene.IsValid() || sc.playerNumber != __4) continue;
+     if (SlimeScaleDiffF != null) scaleDiffReq = (Fix)SlimeScaleDiffF.GetValue(sc);
+     if (SlimeScaleIncF != null) scaleInc = (Fix)SlimeScaleIncF.GetValue(sc);
+     break;
+    }
+
+    Fix vicScale = __0.pp.fixTrans.Scale;
+    if (caster.Scale - vicScale >= scaleDiffReq) {
+     if (!insideModRay && ScaleSpawnRayM != null) {
+      try { ScaleSpawnRayM.Invoke(__instance, new object[] { (Vector2)__1, (Vector2)__2, (float)__0.nearDist, true, false }); } catch { }
+     }
+     vicCol.killPlayer(__4, false, false, CauseOfDeath.Eaten);
+     caster.playersEatenCountThisRound++;
+     if (scaleInc > Fix.Zero) caster.Scale = caster.Scale + scaleInc;
+     AudioManager.Get().Play("bite");
+     AudioManager.Get().Play("swallow");
+     __3 = true;
+     return false;
+    }
+   }
+   return true;
   }
 
   // Super Growth / Super Shrink (+1/+2/+3 extra stages)
@@ -967,14 +1059,14 @@ namespace BoplDraft {
   }
 
   public static void DetAddBeamPrefix(DetPhysics __instance, ref DetPhysics.BeamBody __0) {
-   if (!Plugin.Active || __0.ownerId <= 0) return;
+   if (!Plugin.Active || PerkRuntime.SuppressDiscoBeamRecursion || __0.ownerId <= 0) return;
    // Wide Beam Common (+25%/tier)
    Fix wMul = PerkRuntime.IncreaseFix(__0.ownerId, "beam_width");
    if (wMul != Fix.One) __0.scale = __0.scale * wMul;
   }
 
   public static void DetAddBeamPostfix(DetPhysics __instance, DetPhysics.BeamBody __0) {
-   if (!Plugin.Active || emittingChildBeam || __0.ownerId <= 0) return;
+   if (!Plugin.Active || PerkRuntime.SuppressDiscoBeamRecursion || emittingChildBeam || __0.ownerId <= 0) return;
    int pid = __0.ownerId;
    int terrainBounces = (int)Math.Round(PerkRuntime.Val(pid, "beam_terrain_bounce"));
    int edgeBounces = (int)Math.Round(PerkRuntime.Val(pid, "beam_edge_bounce"));

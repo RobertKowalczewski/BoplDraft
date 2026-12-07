@@ -48,10 +48,22 @@ public static class CoreTests {
    DraftConfig.ResetAllToDefaults();
    var weapons = Weapons();
    Check(weapons.Count == 29, "roster count 29");
-   Check(Catalog.Perks.Count >= 220, "catalog count " + Catalog.Perks.Count);
+   Check(Catalog.Perks.Count == 250, "catalog count 250 (got " + Catalog.Perks.Count + ")");
    Check(Catalog.Perks.Select(p => p.Id).Distinct(StringComparer.OrdinalIgnoreCase).Count() == Catalog.Perks.Count, "all perk IDs unique");
    Check(Catalog.Perk("tesla_invisible") == null, "invisible tesla removed");
    Check(Catalog.Perk("tp_duplicate") == null, "teleport duplicate removed");
+   // Verify new batch of 29 perks & values
+   Check(Catalog.Perk("gen_fast_anim") != null && Math.Abs(Catalog.Perk("gen_fast_anim").Val(0) - (-25.0)) < 1e-6 && Math.Abs(Catalog.Perk("gen_fast_anim").Val(2) - (-100.0)) < 1e-6, "gen_fast_anim tiers");
+   Check(Catalog.Perk("revive_grace") != null && Math.Abs(Catalog.Perk("revive_grace").Val(0) - 2.0) < 1e-6 && Math.Abs(Catalog.Perk("revive_grace").Val(2) - 6.0) < 1e-6, "revive_grace tiers");
+   Check(Catalog.Perk("shrink_mega") != null && Math.Abs(Catalog.Perk("shrink_mega").Val(0) - 80.0) < 1e-6 && Math.Abs(Catalog.Perk("shrink_mega").Val(2) - 100.0) < 1e-6, "shrink_mega tiers");
+   Check(Catalog.Perk("bh_disco") != null && Math.Abs(Catalog.Perk("bh_disco").Val(0) - 45.0) < 1e-6 && Math.Abs(Catalog.Perk("bh_disco").Val(2) - 180.0) < 1e-6, "bh_disco tiers");
+   Check(Catalog.Perk("time_keep_charge") != null && Math.Abs(Catalog.Perk("time_keep_charge").Val(0) - 5.0) < 1e-6 && Math.Abs(Catalog.Perk("time_keep_charge").Val(2) - 2.0) < 1e-6, "time_keep_charge tiers");
+   Check(Catalog.Perk("blink_silence") != null && Math.Abs(Catalog.Perk("blink_silence").Val(0) - 3.0) < 1e-6 && Math.Abs(Catalog.Perk("blink_silence").Val(2) - 7.0) < 1e-6, "blink_silence tiers");
+   Check(Catalog.Perk("blink_root") != null && Math.Abs(Catalog.Perk("blink_root").Val(0) - 2.0) < 1e-6 && Math.Abs(Catalog.Perk("blink_root").Val(2) - 4.0) < 1e-6, "blink_root tiers");
+   Check(Catalog.Perk("meteor_fireball") != null && Math.Abs(Catalog.Perk("meteor_fireball").Val(0) - 100.0) < 1e-6 && Math.Abs(Catalog.Perk("meteor_fireball").Val(2) - 160.0) < 1e-6, "meteor_fireball tiers");
+   Check(Catalog.Perk("grenade_knockback") != null && Math.Abs(Catalog.Perk("grenade_knockback").Val(0) - 100.0) < 1e-6 && Math.Abs(Catalog.Perk("grenade_knockback").Val(2) - 300.0) < 1e-6, "grenade_knockback tiers");
+   Check(Catalog.Perk("throw_spin") != null && Math.Abs(Catalog.Perk("throw_spin").Val(0) - 500.0) < 1e-6, "throw_spin value");
+   Check(Catalog.Perk("rock_panic") != null && Math.Abs(Catalog.Perk("rock_panic").Val(0) - 2.0) < 1e-6, "rock_panic value");
 
    foreach (var w in weapons) {
     Check(Catalog.Perks.Count(p => p.Weapon == w.Id) >= 4, "at least 4 perks for " + w.Id);
@@ -106,6 +118,15 @@ public static class CoreTests {
    Check(!p1.Eligible(Catalog.Perk("gen_size_down")), "Tiny Start excluded permanently");
    Check(teamEng.Choose(p1, new Card(Kind.Perk, "bow_stuck_lethal")), "pick Lethal Thorns");
    Check(!p1.Eligible(Catalog.Perk("bow_ricochet")), "Ricochet Arrows excluded permanently");
+   var exclEng = new Engine(weapons, Catalog.Perks, 123, 10);
+   var ep = exclEng.Add(1, 0);
+   exclEng.Choose(ep, new Card(Kind.Weapon, "Dash"));
+   exclEng.Choose(ep, new Card(Kind.Weapon, "Meteor"));
+   Check(exclEng.Choose(ep, new Card(Kind.Perk, "dash_infinite")), "pick Mach Speed");
+   Check(!ep.Eligible(Catalog.Perk("dash_phase")), "Phase Dash excluded by Mach Speed");
+   Check(!ep.Eligible(Catalog.Perk("dash_length")), "Longer Dash hidden once Mach Speed owned");
+   Check(exclEng.Choose(ep, new Card(Kind.Perk, "meteor_bounce")), "pick Shatter Bounce");
+   Check(!ep.Eligible(Catalog.Perk("meteor_spike")), "Tectonic Spike excluded by Shatter Bounce");
 
    // Test Focused Loadout (-1 weapon slot right to left, allowing 0 weapons at Tier 3!)
    teamEng.Choose(p1, new Card(Kind.Weapon, "Dash"));
@@ -126,6 +147,8 @@ public static class CoreTests {
    Check(ini.Contains("dash_explosive_trail = Enabled:true | Rarity:Rare | MaxTier:3 | T1:1.5s, T2:1s, T3:0.65s"), "INI rare format");
    Check(ini.Contains("grenade_cluster = Enabled:true | Rarity:Unique | MaxTier:1 | Count:3, MaxRecursion:8"), "INI 2-param unique format");
    Check(ini.Contains("push_invinc = Enabled:true | Rarity:Unique | MaxTier:1 | MaxDuration:5s, CooldownPenalty:+100%"), "INI push_invinc format");
+   Check(ini.Contains("bh_disco = Enabled:true | Rarity:Rare | MaxTier:3 | T1:45deg/s, T2:90deg/s, T3:180deg/s"), "INI bh_disco deg/s format");
+   Check(ini.Contains("rock_panic = Enabled:true | Rarity:Unique | MaxTier:1 | Value:2x"), "INI rock_panic x format");
    Check(ini.Contains("dash_phase = Enabled:true | Rarity:Unique | MaxTier:1\r\n") || ini.Contains("dash_phase = Enabled:true | Rarity:Unique | MaxTier:1\n"), "INI toggle-only unique format");
 
    string customIni = ini
@@ -133,12 +156,16 @@ public static class CoreTests {
     .Replace("PickRevealSeconds = 1.15s", "PickRevealSeconds = 0.75s")
     .Replace("gen_move_speed = Enabled:true | Rarity:Common | MaxTier:Infinite | PerTier:+15%", "gen_move_speed = Enabled:false | Rarity:Common | MaxTier:Infinite | PerTier:+25%")
     .Replace("dash_explosive_trail = Enabled:true | Rarity:Rare | MaxTier:3 | T1:1.5s, T2:1s, T3:0.65s", "dash_explosive_trail = Enabled:true | Rarity:Rare | MaxTier:3 | T1:1.2s, T2:0.8s, T3:0.4s")
+    .Replace("bh_disco = Enabled:true | Rarity:Rare | MaxTier:3 | T1:45deg/s, T2:90deg/s, T3:180deg/s", "bh_disco = Enabled:true | Rarity:Rare | MaxTier:3 | T1:60deg/s, T2:120deg/s, T3:240deg/s")
+    .Replace("rock_panic = Enabled:true | Rarity:Unique | MaxTier:1 | Value:2x", "rock_panic = Enabled:true | Rarity:Unique | MaxTier:1 | Value:3x")
     .Replace("grenade_cluster = Enabled:true | Rarity:Unique | MaxTier:1 | Count:3, MaxRecursion:8", "grenade_cluster = Enabled:true | Rarity:Unique | MaxTier:1 | Count:5, MaxRecursion:4")
     .Replace("push_invinc = Enabled:true | Rarity:Unique | MaxTier:1 | MaxDuration:5s, CooldownPenalty:+100%", "push_invinc = Enabled:true | Rarity:Unique | MaxTier:1 | MaxDuration:7s, CooldownPenalty:+150%");
    int iniApplied = DraftConfig.LoadConfigText(customIni);
    Check(iniApplied >= Catalog.Perks.Count + 13, "INI loaded all perks & settings: " + iniApplied);
    Check(!Catalog.Perk("gen_move_speed").Enabled && Math.Abs(Catalog.Perk("gen_move_speed").Val(0) - 25.0) < 1e-6, "INI common override applied");
    Check(Math.Abs(Catalog.Perk("dash_explosive_trail").Val(0) - 1.2) < 1e-6 && Math.Abs(Catalog.Perk("dash_explosive_trail").Val(2) - 0.4) < 1e-6, "INI rare tier override applied");
+   Check(Math.Abs(Catalog.Perk("bh_disco").Val(0) - 60.0) < 1e-6 && Math.Abs(Catalog.Perk("bh_disco").Val(2) - 240.0) < 1e-6, "INI bh_disco deg/s override applied");
+   Check(Math.Abs(Catalog.Perk("rock_panic").Val(0) - 3.0) < 1e-6, "INI rock_panic x override applied");
    Check(Math.Abs(Catalog.Perk("grenade_cluster").Val(0) - 5.0) < 1e-6 && Math.Abs(Catalog.Perk("grenade_cluster").Val(1) - 4.0) < 1e-6, "INI 2-param unique override applied");
    Check(Math.Abs(Catalog.Perk("push_invinc").Val(0) - 7.0) < 1e-6 && Math.Abs(Catalog.Perk("push_invinc").Val(1) - 150.0) < 1e-6, "INI push_invinc override applied");
    Check(Math.Abs(DraftConfig.Settings.Weight3W_Common - 50.0) < 1e-6 && Math.Abs(DraftConfig.Settings.PickRevealSeconds - 0.75f) < 1e-4, "INI settings override applied");

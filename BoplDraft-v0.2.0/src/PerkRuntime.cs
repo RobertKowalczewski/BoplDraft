@@ -15,6 +15,28 @@ namespace BoplDraft {
   public const uint Invisibility = 1u << 12;
   public const uint Push = 1u << 13;
   public const uint RoundSpawn = 1u << 14;
+  public const uint ReviveGrace = 1u << 15;
+ }
+
+ internal sealed class SmokeDetonationWave {
+  public Vec2 Origin;
+  public Fix Radius;
+  public Fix MaxRadius;
+  public Fix Speed;
+ }
+
+ internal sealed class DiscoBeamState {
+  public Vec2 StartDir;
+  public Fix Age;
+  public Fix RotatedRad;
+ }
+
+ internal sealed class BluetoothMissileEntry {
+  public Missile Missile;
+  public BoplBody Body;
+  public int OwnerId;
+  public Fix TurnSpeed;
+  public Fix MinSpeed;
  }
 
  internal sealed class ImpersonationState {
@@ -202,6 +224,39 @@ namespace BoplDraft {
   public static readonly Dictionary<int, Fix> MagnetHoldTimer = new Dictionary<int, Fix>();
   public static readonly HashSet<int> CustomInvulnSlimeIds = new HashSet<int>();
   public static readonly HashSet<int> ActiveDecoySlimes = new HashSet<int>();
+
+  // New perk runtime state (v0.5.0 batch)
+  public static readonly Dictionary<int, Fix> ReviveGraceWindow = new Dictionary<int, Fix>();
+  public static readonly Dictionary<int, Fix> PendingReviveInvuln = new Dictionary<int, Fix>();
+  public static readonly Dictionary<int, Fix> ReviveInvulnTimers = new Dictionary<int, Fix>();
+  public static readonly HashSet<int> ReviveUsedOncePlayers = new HashSet<int>();
+  public static readonly Dictionary<int, int> RollEdgeBounceLastTick = new Dictionary<int, int>();
+  public static readonly HashSet<int> SonicShadowRolls = new HashSet<int>();
+  public static readonly Dictionary<int, int> SonicShadowOwnerByRoll = new Dictionary<int, int>();
+  public static readonly HashSet<int> SonicShadowSlimes = new HashSet<int>();
+  public static readonly Dictionary<int, Vec2> LastBlackHoleCasterUp = new Dictionary<int, Vec2>();
+  public static readonly Dictionary<int, DiscoBeamState> BlackHoleDiscoBeams = new Dictionary<int, DiscoBeamState>();
+  public static readonly HashSet<int> RockClones = new HashSet<int>();
+  public static readonly Dictionary<int, int> RockCloneOwnerById = new Dictionary<int, int>();
+  public static readonly Dictionary<int, List<GameObject>> ActiveRockClonesByPlayer = new Dictionary<int, List<GameObject>>();
+  public static readonly Dictionary<int, bool> RockButtonReleased = new Dictionary<int, bool>();
+  public static readonly HashSet<int> RockPanicDoubleCdAbilityIds = new HashSet<int>();
+  public static readonly Dictionary<int, Fix> BowChargeAccum = new Dictionary<int, Fix>();
+  public static readonly HashSet<int> ZeroGArrows = new HashSet<int>();
+  public static readonly Dictionary<int, Fix> EngineDeployAccum = new Dictionary<int, Fix>();
+  public static readonly Dictionary<int, Fix> FlusterTimers = new Dictionary<int, Fix>();
+  public static readonly Dictionary<int, Fix> DrowsyTimers = new Dictionary<int, Fix>();
+  public static readonly Dictionary<int, List<BluetoothMissileEntry>> PlayerActiveMissiles = new Dictionary<int, List<BluetoothMissileEntry>>();
+  public static readonly HashSet<int> BluetoothControllingPlayers = new HashSet<int>();
+  public static readonly Dictionary<int, Fix[]> BluetoothSavedTimers = new Dictionary<int, Fix[]>();
+  public static readonly Dictionary<int, Fix> FastAnimAccum = new Dictionary<int, Fix>();
+  public static readonly Dictionary<int, Fix> TimeStopSavedCharge = new Dictionary<int, Fix>();
+  public static readonly List<SmokeDetonationWave> SmokeWaves = new List<SmokeDetonationWave>();
+  public static readonly HashSet<int> WaveIgnitedSmokes = new HashSet<int>();
+  public static readonly HashSet<int> SmokeExplosionIds = new HashSet<int>();
+  public static readonly Dictionary<int, int> FormingHotPlatforms = new Dictionary<int, int>();
+  public static readonly Dictionary<int, Color> FormingHotPlatOrigColor = new Dictionary<int, Color>();
+  public static bool SuppressDiscoBeamRecursion;
 
   public static readonly List<DelayedExplosionTask> DelayedExplosions = new List<DelayedExplosionTask>();
   public static readonly List<HomingEntry> HomingObjects = new List<HomingEntry>();
@@ -405,6 +460,37 @@ namespace BoplDraft {
    MagnetHoldTimer.Clear();
    CustomInvulnSlimeIds.Clear();
    ActiveDecoySlimes.Clear();
+   ReviveGraceWindow.Clear();
+   PendingReviveInvuln.Clear();
+   ReviveInvulnTimers.Clear();
+   ReviveUsedOncePlayers.Clear();
+   RollEdgeBounceLastTick.Clear();
+   SonicShadowRolls.Clear();
+   SonicShadowOwnerByRoll.Clear();
+   SonicShadowSlimes.Clear();
+   LastBlackHoleCasterUp.Clear();
+   BlackHoleDiscoBeams.Clear();
+   RockClones.Clear();
+   RockCloneOwnerById.Clear();
+   ActiveRockClonesByPlayer.Clear();
+   RockButtonReleased.Clear();
+   RockPanicDoubleCdAbilityIds.Clear();
+   BowChargeAccum.Clear();
+   ZeroGArrows.Clear();
+   EngineDeployAccum.Clear();
+   FlusterTimers.Clear();
+   DrowsyTimers.Clear();
+   PlayerActiveMissiles.Clear();
+   BluetoothControllingPlayers.Clear();
+   BluetoothSavedTimers.Clear();
+   FastAnimAccum.Clear();
+   TimeStopSavedCharge.Clear();
+   SmokeWaves.Clear();
+   WaveIgnitedSmokes.Clear();
+   SmokeExplosionIds.Clear();
+   FormingHotPlatforms.Clear();
+   FormingHotPlatOrigColor.Clear();
+   SuppressDiscoBeamRecursion = false;
    DelayedExplosions.Clear();
    HomingObjects.Clear();
    Decoys.Clear();
@@ -639,7 +725,25 @@ namespace BoplDraft {
    if (isBonusNoCap) SpikeBonusNoCap.Add(sp.GetInstanceID());
    var hb = sp.GetComponent<Hitbox>();
    if (hb != null) hb.SetPlayerId(ownerId);
+   ApplyHomeSpikeTint(sp, ownerId);
    return sp;
+  }
+
+  public static void ApplyHomeSpikeTint(SpikeAttack sp, int ownerId) {
+   if (sp == null || ownerId <= 0 || !Has(ownerId, "spike_safe")) return;
+   try {
+    var ph = PlayerHandler.Get();
+    var p = ph != null ? ph.GetPlayer(ownerId) : null;
+    Color tint = new Color(0.45f, 0.95f, 0.55f, 1f);
+    if (p != null && p.Color != null) {
+     if (p.Color.HasProperty("_MainColor")) tint = p.Color.GetColor("_MainColor");
+     else if (p.Color.HasProperty("_Color")) tint = p.Color.GetColor("_Color");
+    }
+    var rens = sp.GetComponentsInChildren<SpriteRenderer>(true);
+    for (int i = 0; i < rens.Length; i++) {
+     if (rens[i] != null) rens[i].color = Color.Lerp(Color.white, tint, 0.78f);
+    }
+   } catch { }
   }
 
   public static BoplBody SpawnMineAt(Vec2 pos, int ownerId) {
@@ -808,7 +912,9 @@ namespace BoplDraft {
    if (GameSessionHandler.HasGameEnded()) return;
 
    TickSpawnInvulnerability(dt);
+   TickReviveGraceInvuln(dt);
    TickDelayedExplosions(dt);
+   TickSmokeWaves(dt);
    TickImpersonations(dt);
    TickHomingObjects(dt);
    TickStuckArrows(dt);
@@ -817,9 +923,80 @@ namespace BoplDraft {
    TickDecoys(dt);
    TickJetpacks(dt);
    TickRemoteMissiles(dt);
+   WeaponPerks_Projectiles.TickBluetoothMissiles(dt);
    TickWinchZips(dt);
    TickTectonicPlatforms(dt);
    WeaponPerks_ArenaAndSpells.TickArenaPerks(dt);
+  }
+
+  static void TickReviveGraceInvuln(Fix dt) {
+   var expired = new HashSet<int>();
+   if (ReviveInvulnTimers.Count > 0) {
+    var keys = ReviveInvulnTimers.Keys.OrderBy(k => k).ToList();
+    for (int i = 0; i < keys.Count; i++) {
+     int pid = keys[i];
+     Fix rem = ReviveInvulnTimers[pid] - GameTime.FixedDeltaTime(pid, dt);
+     if (rem <= Fix.Zero) {
+      ReviveInvulnTimers.Remove(pid);
+      expired.Add(pid);
+     } else {
+      ReviveInvulnTimers[pid] = rem;
+     }
+    }
+   }
+   if (ReviveInvulnTimers.Count > 0 || expired.Count > 0) {
+    var cols = UObj.FindObjectsOfType<PlayerCollision>();
+    for (int i = 0; i < cols.Length; i++) {
+     var col = cols[i];
+     if (col == null || col.IsDestroyed) continue;
+     int pid = GetCollisionPlayerId(col);
+     if (pid <= 0) continue;
+     if (ReviveInvulnTimers.ContainsKey(pid)) {
+      var sc = col.GetComponent<SlimeController>();
+      if (sc == null || !ActiveDecoySlimes.Contains(sc.GetInstanceID())) {
+       col.SetInvulnerable(true, InvulnBits.ReviveGrace);
+      }
+     } else if (expired.Contains(pid)) {
+      col.SetInvulnerable(false, InvulnBits.ReviveGrace);
+     }
+    }
+    if (expired.Count > 0) {
+     var allCols = Resources.FindObjectsOfTypeAll<PlayerCollision>();
+     for (int i = 0; i < allCols.Length; i++) {
+      var col = allCols[i];
+      if (col == null || col.IsDestroyed || !col.gameObject.scene.IsValid()) continue;
+      int pid = GetCollisionPlayerId(col);
+      if (pid <= 0 || expired.Contains(pid)) col.SetInvulnerable(false, InvulnBits.ReviveGrace);
+     }
+    }
+   }
+  }
+
+  static readonly FieldInfo SmokeTimeDetF = AccessTools.Field(typeof(FlammableSmoke), "timeSinceDetonated");
+  static readonly FieldInfo SmokeFtF = AccessTools.Field(typeof(FlammableSmoke), "fixTrans");
+
+  static void TickSmokeWaves(Fix dt) {
+   if (GameTime.IsTimeStopped() || SmokeWaves.Count == 0) return;
+   var smokes = UObj.FindObjectsOfType<FlammableSmoke>();
+   for (int i = SmokeWaves.Count - 1; i >= 0; i--) {
+    var w = SmokeWaves[i];
+    w.Radius += w.Speed * dt;
+    Fix r2 = w.Radius * w.Radius;
+    for (int j = 0; j < smokes.Length; j++) {
+     var sm = smokes[j];
+     if (sm == null || sm.IsDestroyed || !sm.gameObject.activeInHierarchy) continue;
+     if (SmokeTimeDetF != null && (Fix)SmokeTimeDetF.GetValue(sm) >= Fix.Zero) continue;
+     var ft = SmokeFtF != null ? SmokeFtF.GetValue(sm) as FixTransform : sm.GetComponent<FixTransform>();
+     if (ft == null) continue;
+     if (Vec2.SqrMagnitude(ft.position - w.Origin) <= r2) {
+      WaveIgnitedSmokes.Add(sm.GetInstanceID());
+      sm.Ignite();
+     }
+    }
+    if (w.Radius >= w.MaxRadius) {
+     SmokeWaves.RemoveAt(i);
+    }
+   }
   }
 
   static void TickSpawnInvulnerability(Fix dt) {
@@ -885,6 +1062,7 @@ namespace BoplDraft {
      bool prev = av.HomeIsMovable;
      av.HomeIsMovable = true;
      av.HomePosition = gb.position;
+     if (!av.isInRotationMode()) av.homeRotation = gb.rotation;
      av.HomeIsMovable = prev;
     }
     Fix rem = TectonicSettleTimers[id] - dt;
@@ -1113,6 +1291,36 @@ namespace BoplDraft {
       TemporaryReviveInvis[pid] = rem;
       if (p != null) { p.isInvisible = true; p.timeSpentInvisible = Fix.Zero; }
      }
+    }
+   }
+   // Revival Grace Period 0.5s window
+   if (ReviveGraceWindow.Count > 0) {
+    var keys = ReviveGraceWindow.Keys.ToList();
+    for (int i = 0; i < keys.Count; i++) {
+     int pid = keys[i];
+     Fix rem = ReviveGraceWindow[pid] - GameTime.FixedDeltaTime(pid, dt);
+     if (rem <= Fix.Zero) ReviveGraceWindow.Remove(pid);
+     else ReviveGraceWindow[pid] = rem;
+    }
+   }
+   // Blink Gun Fluster (silence) timers
+   if (FlusterTimers.Count > 0) {
+    var keys = FlusterTimers.Keys.ToList();
+    for (int i = 0; i < keys.Count; i++) {
+     int pid = keys[i];
+     Fix rem = FlusterTimers[pid] - GameTime.FixedDeltaTime(pid, dt);
+     if (rem <= Fix.Zero) FlusterTimers.Remove(pid);
+     else FlusterTimers[pid] = rem;
+    }
+   }
+   // Blink Gun Drowsy (root/cannot move) timers
+   if (DrowsyTimers.Count > 0) {
+    var keys = DrowsyTimers.Keys.ToList();
+    for (int i = 0; i < keys.Count; i++) {
+     int pid = keys[i];
+     Fix rem = DrowsyTimers[pid] - GameTime.FixedDeltaTime(pid, dt);
+     if (rem <= Fix.Zero) DrowsyTimers.Remove(pid);
+     else DrowsyTimers[pid] = rem;
     }
    }
   }

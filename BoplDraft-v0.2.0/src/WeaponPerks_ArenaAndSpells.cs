@@ -17,12 +17,18 @@ namespace BoplDraft {
   static readonly FieldInfo EngSrrF = AccessTools.Field(typeof(RocketEngine), "srr");
   static readonly FieldInfo EngFtF = AccessTools.Field(typeof(RocketEngine), "fixTrans");
   static readonly FieldInfo EngHitboxF = AccessTools.Field(typeof(RocketEngine), "hitbox");
+  static readonly FieldInfo PlantAnimF = AccessTools.Field(typeof(PlantObjectOnPlatform), "animator");
+  static readonly FieldInfo PlantDummyF = AccessTools.Field(typeof(PlantObjectOnPlatform), "playDummyAnimation");
   static readonly FieldInfo BhClapInfoF = AccessTools.Field(typeof(BlackHoleClap), "playerInfo");
+  static readonly FieldInfo BhClapBodyF = AccessTools.Field(typeof(BlackHoleClap), "body");
   static readonly FieldInfo BhClapAbilityF = AccessTools.Field(typeof(BlackHoleClap), "ability");
   static readonly FieldInfo BhTargetSizeF = AccessTools.Field(typeof(BlackHole), "targetSize");
   static readonly FieldInfo BhPrevTargetSizeF = AccessTools.Field(typeof(BlackHole), "prevTargetSize");
+  static readonly FieldInfo DetPlayerBeamColorsF = AccessTools.Field(typeof(DetPhysics), "playerBeamColors");
 
   static readonly FieldInfo SpikeInfoF = AccessTools.Field(typeof(Spike), "playerInfo");
+  static readonly FieldInfo SpikeBodyF = AccessTools.Field(typeof(Spike), "body");
+  static readonly FieldInfo SpikeDustFarF = AccessTools.Field(typeof(Spike), "dustParticleFar");
   static readonly FieldInfo SpikeCurrentF = AccessTools.Field(typeof(Spike), "currentSpike");
   static readonly FieldInfo SpikeAttGroundF = AccessTools.Field(typeof(SpikeAttack), "attachedGround");
   static readonly FieldInfo SpikeFtF = AccessTools.Field(typeof(SpikeAttack), "fixTrans");
@@ -38,6 +44,8 @@ namespace BoplDraft {
 
   static readonly FieldInfo CastInfoF = AccessTools.Field(typeof(CastSpell), "playerInfo");
   static readonly FieldInfo CastTimeF = AccessTools.Field(typeof(CastSpell), "castTime");
+  static readonly FieldInfo CastTimeActF = AccessTools.Field(typeof(CastSpell), "timeSinceActivation");
+  static readonly FieldInfo CastHasFiredF = AccessTools.Field(typeof(CastSpell), "hasFired");
   static readonly FieldInfo CastSpellPrefabF = AccessTools.Field(typeof(CastSpell), "spell");
   static readonly FieldInfo CastBodyF = AccessTools.Field(typeof(CastSpell), "body");
   static readonly FieldInfo CastPhyF = AccessTools.Field(typeof(CastSpell), "physics");
@@ -152,11 +160,12 @@ namespace BoplDraft {
    h.Patch(AccessTools.Method(typeof(RocketEngine), "UpdateSim"), new HarmonyMethod(typeof(WeaponPerks_ArenaAndSpells), "EngineUpdatePrefix"), new HarmonyMethod(typeof(WeaponPerks_ArenaAndSpells), "EngineUpdatePostfix"));
    h.Patch(AccessTools.Method(typeof(RocketEngine), "TurnOff"), new HarmonyMethod(typeof(WeaponPerks_ArenaAndSpells), "EngineTurnOffPrefix"), null);
    h.Patch(AccessTools.Method(typeof(PlantObjectOnPlatform), "OnEnterAbility"), new HarmonyMethod(typeof(WeaponPerks_ArenaAndSpells), "PlantEnterPrefix"), null);
+   h.Patch(AccessTools.Method(typeof(PlantObjectOnPlatform), "UpdateSim"), new HarmonyMethod(typeof(WeaponPerks_ArenaAndSpells), "PlantUpdatePrefix"), null);
 
    // Gust
    h.Patch(AccessTools.Method(typeof(Shockwave), "SetPlayerId"), null, new HarmonyMethod(typeof(WeaponPerks_ArenaAndSpells), "GustOwnedPostfix"));
    h.Patch(AccessTools.Method(typeof(Shockwave), "ActivateShockWave"), new HarmonyMethod(typeof(WeaponPerks_ArenaAndSpells), "GustActivatePrefix"), null);
-   h.Patch(AccessTools.Method(typeof(Shockwave), "UpdateHitObjects"), new HarmonyMethod(typeof(WeaponPerks_ArenaAndSpells), "GustUpdateHitObjectsPrefix"), null);
+   h.Patch(AccessTools.Method(typeof(Shockwave), "UpdateHitObjects"), new HarmonyMethod(typeof(WeaponPerks_ArenaAndSpells), "GustUpdateHitObjectsPrefix"), new HarmonyMethod(typeof(WeaponPerks_ArenaAndSpells), "GustUpdateHitObjectsPostfix"));
    h.Patch(AccessTools.Method(typeof(QuickSpell), "Cast"), null, new HarmonyMethod(typeof(WeaponPerks_ArenaAndSpells), "QuickSpellCastPostfix"));
 
    // Spike
@@ -166,6 +175,8 @@ namespace BoplDraft {
    // CastSpell (Time Stop & Black Hole)
    h.Patch(AccessTools.Method(typeof(CastSpell), "OnEnterAbility"), null, new HarmonyMethod(typeof(WeaponPerks_ArenaAndSpells), "CastSpellEnterPostfix"));
    h.Patch(AccessTools.Method(typeof(CastSpell), "UpdateSim"), null, new HarmonyMethod(typeof(WeaponPerks_ArenaAndSpells), "CastSpellUpdatePostfix"));
+   h.Patch(AccessTools.Method(typeof(CastSpell), "ExitAbility", new Type[0]), new HarmonyMethod(typeof(WeaponPerks_ArenaAndSpells), "CastSpellExitPrefix"), null);
+   h.Patch(AccessTools.Method(typeof(CastSpell), "ExitAbility", new Type[] { typeof(AbilityExitInfo) }), new HarmonyMethod(typeof(WeaponPerks_ArenaAndSpells), "CastSpellExitPrefix"), null);
    h.Patch(AccessTools.Method(typeof(CastSpell), "Cast"), null, new HarmonyMethod(typeof(WeaponPerks_ArenaAndSpells), "CastSpellCastPostfix"));
    h.Patch(AccessTools.Method(typeof(TimeStop), "SetPlayerId"), null, new HarmonyMethod(typeof(WeaponPerks_ArenaAndSpells), "TimeStopOwnedPostfix"));
    h.Patch(AccessTools.Method(typeof(TimeStop), "End"), new HarmonyMethod(typeof(WeaponPerks_ArenaAndSpells), "TimeStopEndPrefix"), null);
@@ -174,16 +185,17 @@ namespace BoplDraft {
    h.Patch(AccessTools.Method(typeof(PlatformTransform), "OnEnterAbility"), null, new HarmonyMethod(typeof(WeaponPerks_ArenaAndSpells), "PlatEnterPostfix"));
    h.Patch(AccessTools.Method(typeof(PlatformTransform), "UpdateSim"), new HarmonyMethod(typeof(WeaponPerks_ArenaAndSpells), "PlatUpdatePrefix"), null);
    h.Patch(AccessTools.Method(typeof(PlatformTransform), "CreatePlatform"), null, new HarmonyMethod(typeof(WeaponPerks_ArenaAndSpells), "PlatCreatePostfix"));
+   h.Patch(AccessTools.Method(typeof(PlatformTransform), "ExitAbility", new Type[] { typeof(AbilityExitInfo) }), new HarmonyMethod(typeof(WeaponPerks_ArenaAndSpells), "PlatExitPrefix"), null);
    h.Patch(AccessTools.Method(typeof(ResizablePlatform), "RemovePlatform"), new HarmonyMethod(typeof(WeaponPerks_ArenaAndSpells), "PlatRemovePrefix"), null);
 
    // Revival
-   h.Patch(AccessTools.Method(typeof(Revive), "SetReviveFlag"), new HarmonyMethod(typeof(WeaponPerks_ArenaAndSpells), "ReviveSetFlagPrefix"), null);
+   h.Patch(AccessTools.Method(typeof(Revive), "SetReviveFlag"), new HarmonyMethod(typeof(WeaponPerks_ArenaAndSpells), "ReviveSetFlagPrefix"), new HarmonyMethod(typeof(WeaponPerks_ArenaAndSpells), "ReviveSetFlagPostfix"));
    h.Patch(AccessTools.Method(typeof(ReviveParticle), "InitRevive"), null, new HarmonyMethod(typeof(WeaponPerks_ArenaAndSpells), "ReviveInitPostfix"));
    h.Patch(AccessTools.Method(typeof(ReviveParticle), "UpdateSim"), null, new HarmonyMethod(typeof(WeaponPerks_ArenaAndSpells), "ReviveUpdatePostfix"));
    h.Patch(AccessTools.Method(typeof(PlayerCollision), "killPlayer"), new HarmonyMethod(typeof(WeaponPerks_ArenaAndSpells), "KillPlayerMartyrPrefix"), null);
 
    // Black Hole
-   h.Patch(AccessTools.Method(typeof(BlackHoleClap), "FireCommon"), null, new HarmonyMethod(typeof(WeaponPerks_ArenaAndSpells), "BlackHoleClapFirePostfix"));
+   h.Patch(AccessTools.Method(typeof(BlackHoleClap), "FireCommon"), new HarmonyMethod(typeof(WeaponPerks_ArenaAndSpells), "BlackHoleClapFirePrefix"), new HarmonyMethod(typeof(WeaponPerks_ArenaAndSpells), "BlackHoleClapFirePostfix"));
    h.Patch(AccessTools.Method(typeof(BlackHole), "set_OwnerId"), null, new HarmonyMethod(typeof(WeaponPerks_ArenaAndSpells), "BhOwnedPostfix"));
    h.Patch(AccessTools.Method(typeof(BlackHole), "OnCollide"), new HarmonyMethod(typeof(WeaponPerks_ArenaAndSpells), "BhCollidePrefix"), null);
 
@@ -309,12 +321,13 @@ namespace BoplDraft {
    }
   }
 
-  // ==================== ENGINE (7 PERKS) ====================
+  // ==================== ENGINE (9 PERKS) ====================
   // Detachable Jet Unique: pressing Engine while mid-air attaches mini engine to own back for half duration!
   public static bool PlantEnterPrefix(PlantObjectOnPlatform __instance) {
    if (!Plugin.Active || __instance == null) return true;
    var pre = __instance.GetComponent<PlaceRocketEngine>();
    if (pre == null) return true;
+   PerkRuntime.EngineDeployAccum[__instance.GetInstanceID()] = Fix.Zero;
    var ab = __instance.GetComponent<Ability>();
    if (ab == null) return true;
    var info = ab.GetPlayerInfo();
@@ -325,6 +338,10 @@ namespace BoplDraft {
     if (sc != null) {
      Fix dur = (Fix)2.2 * PerkRuntime.IncreaseFix(pid, "engine_duration") * (Fix)0.5;
      Fix force = (Fix)42L * PerkRuntime.IncreaseFix(pid, "engine_force");
+     if (PerkRuntime.Has(pid, "engine_burst")) {
+      dur = Fix.Max((Fix)0.08, dur * (Fix)0.1);
+      force = force * (Fix)10L;
+     }
      PerkRuntime.Jetpacks.Add(new JetpackEntry {
       Slime = sc, OwnerId = pid, TimeLeft = dur, Force = force, ExplodeOnEnd = PerkRuntime.Has(pid, "engine_explode")
      });
@@ -339,6 +356,32 @@ namespace BoplDraft {
     }
    }
    return true;
+  }
+
+  // Rapid Mount Common (+30%/tier deploy time): deterministically accelerate Engine placement animation!
+  public static void PlantUpdatePrefix(PlantObjectOnPlatform __instance) {
+   if (!Plugin.Active || __instance == null || !__instance.gameObject.activeInHierarchy) return;
+   if (__instance.GetComponent<PlaceRocketEngine>() == null) return;
+   var ab = __instance.GetComponent<Ability>();
+   if (ab == null) return;
+   int pid = ab.GetPlayerInfo().playerId;
+   if (pid <= 0 || GameTime.IsTimeStoppedFor(pid)) return;
+   Fix deployMul = PerkRuntime.IncreaseFix(pid, "engine_deploy");
+   if (deployMul <= Fix.One || PlantAnimF == null) return;
+   var anim = PlantAnimF.GetValue(__instance) as SpriteAnimator;
+   if (anim == null) return;
+   int id = __instance.GetInstanceID();
+   Fix acc;
+   PerkRuntime.EngineDeployAccum.TryGetValue(id, out acc);
+   acc += (deployMul - Fix.One);
+   int guard = 0;
+   while (acc >= Fix.One && guard < 12) {
+    acc -= Fix.One;
+    guard++;
+    anim.UpdateAnimations();
+    if (!__instance.gameObject.activeInHierarchy) { acc = Fix.Zero; break; }
+   }
+   PerkRuntime.EngineDeployAccum[id] = acc;
   }
 
   public static void EnginePlacePostfix(GameObject __result, int __0, StickyRoundedRectangle __1) {
@@ -362,9 +405,12 @@ namespace BoplDraft {
    if (pid <= 0) return;
    Fix dt = GameTime.FixedDeltaTime(Constants.ENVIRONMENTAL_PLAYER_ID, __0);
 
-   // Extra Fuel Common (+20%/tier duration)
+   // Extra Fuel Common (+20%/tier duration) * Hydrogen Fuel Unique (10% duration = 10x faster burn!)
    Fix durMul = PerkRuntime.IncreaseFix(pid, "engine_duration");
-   if (durMul > Fix.One) {
+   if (PerkRuntime.Has(pid, "engine_burst")) {
+    durMul = durMul * (Fix)0.1;
+   }
+   if (durMul != Fix.One && durMul > (Fix)0.001) {
     Fix old = (Fix)EngClockF.GetValue(__instance);
     EngClockF.SetValue(__instance, old + dt / durMul - dt);
    }
@@ -443,8 +489,11 @@ namespace BoplDraft {
     if (ft != null) ft.up = -thrustDir;
    }
 
-   // Overdrive Common (+25%/tier push force): scale thrust proportionally along active thrustDir!
+   // Overdrive Common (+25%/tier push force) * Hydrogen Fuel Unique (10x force during 10% burst!)
    Fix forceMul = PerkRuntime.IncreaseFix(pid, "engine_force");
+   if (PerkRuntime.Has(pid, "engine_burst")) {
+    forceMul = forceMul * (Fix)10L;
+   }
    if (forceMul > Fix.One) {
     gb.AddForceAtPosition(thrustDir * baseMag * (forceMul - Fix.One), pos);
    }
@@ -614,6 +663,38 @@ namespace BoplDraft {
    return false;
   }
 
+  // Lasting Dislocation Unique: pushed terrain no longer returns to its previous position!
+  public static void GustUpdateHitObjectsPostfix(Shockwave __instance) {
+   if (!Plugin.Active || __instance == null || !__instance.isGustAbility) return;
+   int pid = __instance.GetPlayerId();
+   if (pid <= 0 || !PerkRuntime.Has(pid, "gust_permanent")) return;
+   RegisterPermanentGustTerrain(__instance);
+  }
+
+  static void RegisterPermanentGustTerrain(Shockwave sw) {
+   var hits = SwHitsF != null ? SwHitsF.GetValue(sw) as PhysicsParent[] : null;
+   var idsHit = SwIdsHitF != null ? SwIdsHitF.GetValue(sw) as HashSet<int> : null;
+   if (hits == null || idsHit == null) return;
+   int hitCount = (int)SwHitCountF.GetValue(sw);
+   for (int i = 0; i < hitCount && i < hits.Length; i++) {
+    if (hits[i].fixTrans == null || hits[i].fixTrans.IsDestroyed) continue;
+    if (!idsHit.Contains(hits[i].instanceId)) continue;
+    var av = hits[i].fixTrans.GetComponent<AnimateVelocity>();
+    var gb = hits[i].fixTrans.GetComponent<BoplBody>();
+    if (av != null && !av.IsDestroyed && gb != null && !gb.IsDestroyed) {
+     av.ActAsFloatingPlatformForAFrame();
+     bool prev = av.HomeIsMovable;
+     av.HomeIsMovable = true;
+     av.HomePosition = gb.position;
+     if (!av.isInRotationMode()) av.homeRotation = gb.rotation;
+     av.HomeIsMovable = prev;
+     int avId = av.GetInstanceID();
+     PerkRuntime.TectonicSettleAvs[avId] = av;
+     PerkRuntime.TectonicSettleTimers[avId] = (Fix)4.0;
+    }
+   }
+  }
+
   static void ApplyCustomGustToObjects(Shockwave sw, Fix simDeltaTime, Vec2 aim, bool aimDir, bool pull) {
    var ft = SwFixTransF != null ? SwFixTransF.GetValue(sw) as FixTransform : sw.GetComponent<FixTransform>();
    var hits = SwHitsF != null ? SwHitsF.GetValue(sw) as PhysicsParent[] : null;
@@ -745,6 +826,42 @@ namespace BoplDraft {
    PerkRuntime.SpikeAgeById[sid] = Fix.Zero;
    PerkRuntime.SpikeCastIdBySpike[sid] = castId;
 
+   // Omnidirectional Coverage Unique: if the line from player toward cursor passes through standing platform,
+   // emerge the spike at the exit edge along that line instead of straight beneath you!
+   var ground = SpikeAttGroundF.GetValue(sp) as StickyRoundedRectangle;
+   if (PerkRuntime.Has(pid, "spike_omni") && ground != null && !ground.IsDestroyed && ground.rr != null) {
+    var p = PlayerHandler.Get() != null ? PlayerHandler.Get().GetPlayer(pid) : null;
+    var pBody = SpikeBodyF != null ? SpikeBodyF.GetValue(__instance) as PlayerBody : null;
+    var spFt = SpikeFtF.GetValue(sp) as FixTransform;
+    if (p != null && pBody != null && spFt != null) {
+     Vec2 aim = Vec2.NormalizedSafe(p.AimVector());
+     Vec2 standNorm = ground.currentNormal(pBody.position);
+     if (aim != Vec2.zero && Vec2.Dot(aim, standNorm) < (Fix)(-0.04)) {
+      Fix dNear = Fix.Zero;
+      Fix dFar = Fix.Zero;
+      if (Raycast.RayCastRoundedRect(pBody.position, aim, ground.rr.GetRoundedRect(), out dNear, out dFar) && dFar > Fix.Zero) {
+       Vec2 exitPos = pBody.position + aim * dFar;
+       Vec2 outNorm = ground.currentNormal(exitPos);
+       if (outNorm == Vec2.zero) outNorm = aim;
+       ground.UpdateBounds();
+       Fix nextLocal = ground.LocalPlayerPosFromPos(exitPos, Fix.Zero);
+       if (SpikeLocalPosBackingF != null) SpikeLocalPosBackingF.SetValue(sp, nextLocal);
+       spFt.up = -outNorm;
+       sp.UpdateRelativeOrientation();
+       sp.UpdatePosition();
+       var dustFar = SpikeDustFarF != null ? SpikeDustFarF.GetValue(__instance) as ParticleSystem : null;
+       if (dustFar != null && dustFar.transform.parent != null) {
+        dustFar.transform.parent.position = (Vector3)exitPos;
+        dustFar.transform.parent.up = (Vector3)(-outNorm);
+       }
+      }
+     }
+    }
+   }
+
+   // Home Spikes Unique: tint your own spikes your player color so safe spikes are visually clear!
+   PerkRuntime.ApplyHomeSpikeTint(sp, pid);
+
    // Giant Spike Common (+1 stage/tier)
    int sz = (int)Math.Round(PerkRuntime.Val(pid, "spike_size"));
    if (sz > 0) {
@@ -769,7 +886,6 @@ namespace BoplDraft {
 
    // Chain Spikes Rare (T1=1, T2=2, T3=3 jumps) — track platform GameObject ID so same platform is NEVER hit again!
    int chain = (int)Math.Round(PerkRuntime.Val(pid, "spike_chain"));
-   var ground = SpikeAttGroundF.GetValue(sp) as StickyRoundedRectangle;
    if (chain > 0) {
     PerkRuntime.SpikeChainRemaining[sid] = chain;
     var vis = new HashSet<int>();
@@ -801,7 +917,35 @@ namespace BoplDraft {
    if (prefab != null && prefab.GetComponent<TimeStop>() != null) {
     ApplyStatic(__instance.gameObject, pid, "Time Stop");
     PerkRuntime.TimeStopStartPosByPlayer[pid] = (Vec2)CastPosEntryF.GetValue(__instance);
+    // Stop Motion Rare: restore saved channel progress when resuming Time Stop!
+    Fix saved;
+    if (PerkRuntime.Has(pid, "time_keep_charge") && PerkRuntime.TimeStopSavedCharge.TryGetValue(pid, out saved) && saved > Fix.Zero && CastTimeActF != null && CastTimeF != null) {
+     Fix cTime = (Fix)CastTimeF.GetValue(__instance);
+     CastTimeActF.SetValue(__instance, Fix.Min(saved, Fix.Max(Fix.Zero, cTime - (Fix)0.05)));
+    }
    }
+  }
+
+  // Stop Motion Rare: stopping channeling early reduces saved timer by 5s / 3.5s / 2s (clamped >= 0) instead of resetting to 0!
+  public static void CastSpellExitPrefix(CastSpell __instance) {
+   if (!Plugin.Active || __instance == null) return;
+   var prefab = CastSpellPrefabF.GetValue(__instance) as GameObject;
+   if (prefab == null || prefab.GetComponent<TimeStop>() == null) return;
+   var info = (PlayerInfo)CastInfoF.GetValue(__instance);
+   int pid = info.playerId;
+   if (pid <= 0 || !PerkRuntime.Has(pid, "time_keep_charge")) return;
+   bool fired = CastHasFiredF != null && (bool)CastHasFiredF.GetValue(__instance);
+   if (fired) {
+    PerkRuntime.TimeStopSavedCharge[pid] = Fix.Zero;
+    return;
+   }
+   if (CastTimeActF == null) return;
+   Fix curT = (Fix)CastTimeActF.GetValue(__instance);
+   Fix chMul = PerkRuntime.IncreaseFix(pid, "time_channel");
+   if (chMul <= Fix.Zero) chMul = Fix.One;
+   Fix penalty = PerkRuntime.FixFromDouble(PerkRuntime.Val(pid, "time_keep_charge")) / chMul;
+   Fix kept = Fix.Max(Fix.Zero, curT - penalty);
+   PerkRuntime.TimeStopSavedCharge[pid] = kept;
   }
 
   public static void CastSpellUpdatePostfix(CastSpell __instance, Fix __0) {
@@ -855,6 +999,18 @@ namespace BoplDraft {
    }
   }
 
+  // Capture caster's up vector on Black Hole placement for Disco Ball starting beam direction!
+  public static void BlackHoleClapFirePrefix(BlackHoleClap __instance) {
+   if (!Plugin.Active || __instance == null) return;
+   var info = (PlayerInfo)BhClapInfoF.GetValue(__instance);
+   int pid = info.playerId;
+   if (pid <= 0) return;
+   var body = BhClapBodyF != null ? BhClapBodyF.GetValue(__instance) as PlayerBody : null;
+   Vec2 up = body != null ? Vec2.NormalizedSafe(body.up) : Vec2.NormalizedSafe(info.upVector);
+   if (up == Vec2.zero) up = Vec2.up;
+   PerkRuntime.LastBlackHoleCasterUp[pid] = up;
+  }
+
   // Extra Singularity Rare: Black Hole uses BlackHoleClap.FireCommon() (sets ability.isCastable = false)!
   public static void BlackHoleClapFirePostfix(BlackHoleClap __instance) {
    if (!Plugin.Active || __instance == null) return;
@@ -872,13 +1028,18 @@ namespace BoplDraft {
    }
   }
 
-  // Extra Singularity Rare fallback for CastSpell if any spell uses it
+  // Extra Singularity Rare fallback for CastSpell + reset Stop Motion charge on Time Stop cast
   public static void CastSpellCastPostfix(CastSpell __instance) {
    if (!Plugin.Active || __instance == null) return;
    var prefab = CastSpellPrefabF.GetValue(__instance) as GameObject;
-   if (prefab == null || prefab.GetComponent<BlackHole>() == null) return;
+   if (prefab == null) return;
    var info = (PlayerInfo)CastInfoF.GetValue(__instance);
    int pid = info.playerId;
+   if (prefab.GetComponent<TimeStop>() != null) {
+    PerkRuntime.TimeStopSavedCharge[pid] = Fix.Zero;
+    return;
+   }
+   if (prefab.GetComponent<BlackHole>() == null) return;
    int extra = (int)Math.Round(PerkRuntime.Val(pid, "bh_uses"));
    if (extra <= 0) return;
    int used;
@@ -976,7 +1137,35 @@ namespace BoplDraft {
    if (!Plugin.Active || __instance == null) return;
    var info = (PlayerInfo)PlatInfoF.GetValue(__instance);
    var srr = PlatSrrF.GetValue(__instance) as StickyRoundedRectangle;
-   if (srr != null) PerkRuntime.PlatformOwnerByRR[srr.GetInstanceID()] = info.playerId;
+   if (srr != null) {
+    int rid = srr.GetInstanceID();
+    PerkRuntime.PlatformOwnerByRR[rid] = info.playerId;
+    // Hot Blob Unique: platform is lethal to enemies while forming!
+    if (PerkRuntime.Has(info.playerId, "plat_lethal_form")) {
+     PerkRuntime.FormingHotPlatforms[rid] = info.playerId;
+     var sr = srr.GetComponent<SpriteRenderer>();
+     if (sr != null) {
+      if (!PerkRuntime.FormingHotPlatOrigColor.ContainsKey(rid)) PerkRuntime.FormingHotPlatOrigColor[rid] = sr.color;
+      sr.color = new Color(1f, 0.30f, 0.12f, 1f);
+     }
+    }
+   }
+  }
+
+  public static void PlatExitPrefix(PlatformTransform __instance) {
+   if (!Plugin.Active || __instance == null) return;
+   var srr = PlatSrrF.GetValue(__instance) as StickyRoundedRectangle;
+   if (srr != null) {
+    int rid = srr.GetInstanceID();
+    if (PerkRuntime.FormingHotPlatforms.Remove(rid)) {
+     Color orig;
+     if (PerkRuntime.FormingHotPlatOrigColor.TryGetValue(rid, out orig)) {
+      var sr = srr.GetComponent<SpriteRenderer>();
+      if (sr != null) sr.color = orig;
+      PerkRuntime.FormingHotPlatOrigColor.Remove(rid);
+     }
+    }
+   }
   }
 
   // Explosive Demolition Unique: whenever one of your platforms is deleted or destroyed, it explodes!
@@ -1026,19 +1215,42 @@ namespace BoplDraft {
    player.ExtraLife = ReviveStatus.willReviveOnDeath;
    player.ReviveInstance = __instance;
    player.RespawnPositions.Add(ind);
+   RecordRevivePlaced(pid);
    return false;
   }
 
-  // Martyr Bomb Unique: dying with an active Revival marker triggers a large explosion at death location!
+  public static void ReviveSetFlagPostfix(Revive __instance) {
+   if (!Plugin.Active || __instance == null) return;
+   var holder = __instance.GetComponent<IPlayerIdHolder>();
+   int pid = holder != null ? holder.GetPlayerId() : 0;
+   if (pid > 0) RecordRevivePlaced(pid);
+  }
+
+  static void RecordRevivePlaced(int pid) {
+   PerkRuntime.ReviveUsedOncePlayers.Add(pid);
+   if (PerkRuntime.Has(pid, "revive_grace")) {
+    PerkRuntime.ReviveGraceWindow[pid] = (Fix)0.5;
+   }
+  }
+
+  // Martyr Bomb Unique + Grace Period Rare (die within 0.5s after placing Revival -> revive with 2/4/6s invuln!)
   public static void KillPlayerMartyrPrefix(PlayerCollision __instance) {
    if (!Plugin.Active || __instance == null || __instance.IsDestroyed) return;
    int pid = __instance.GetPlayerId();
-   if (pid <= 0 || !PerkRuntime.Has(pid, "revive_martyr")) return;
+   if (pid <= 0) return;
    var p = PlayerHandler.Get() != null ? PlayerHandler.Get().GetPlayer(pid) : null;
-   if (p != null && p.RespawnPositions != null && p.RespawnPositions.Count > 0) {
+   bool hasMarker = p != null && p.RespawnPositions != null && p.RespawnPositions.Count > 0;
+   if (hasMarker && PerkRuntime.Has(pid, "revive_martyr")) {
     var ft = __instance.GetComponent<FixTransform>();
     Vec2 pos = ft != null ? ft.position : p.Position;
     PerkRuntime.SpawnExplosion(pos, (Fix)1.65, pid, false);
+   }
+   if (hasMarker && PerkRuntime.Has(pid, "revive_grace")) {
+    Fix winRem;
+    if (PerkRuntime.ReviveGraceWindow.TryGetValue(pid, out winRem) && winRem > Fix.Zero) {
+     PerkRuntime.PendingReviveInvuln[pid] = PerkRuntime.FixFromDouble(PerkRuntime.Val(pid, "revive_grace"));
+     PerkRuntime.ReviveGraceWindow.Remove(pid);
+    }
    }
   }
 
@@ -1067,6 +1279,15 @@ namespace BoplDraft {
      var ab = sc.abilities[i] as Ability;
      if (ab != null && ab.GetComponent<BlackHoleClap>() != null) ab.isCastable = true;
     }
+   }
+
+   // Grace Period Rare: grant queued invulnerability upon reviving!
+   Fix graceDur;
+   if (PerkRuntime.PendingReviveInvuln.TryGetValue(pid, out graceDur) && graceDur > Fix.Zero) {
+    PerkRuntime.PendingReviveInvuln.Remove(pid);
+    PerkRuntime.ReviveInvulnTimers[pid] = graceDur;
+    var rCol = sc.GetPlayerCollision();
+    if (rCol != null && !rCol.IsDestroyed) rCol.SetInvulnerable(true, InvulnBits.ReviveGrace);
    }
 
    // Ghost Revival Unique: revive invisible for 5 seconds!
@@ -1126,6 +1347,17 @@ namespace BoplDraft {
     Fix pushMul = PerkRuntime.IncreaseFix(__0, "bh_white_hole"); // 1 + 5.0 = 6.0x!
     __instance.G *= pushMul;
     __instance.playerForce *= pushMul;
+   }
+
+   // Disco Ball Rare: starts shooting beam upward relative to caster immediately; rotates clockwise after 2s!
+   if (PerkRuntime.Has(__0, "bh_disco")) {
+    Vec2 startUp;
+    if (!PerkRuntime.LastBlackHoleCasterUp.TryGetValue(__0, out startUp) || startUp == Vec2.zero) startUp = Vec2.up;
+    PerkRuntime.BlackHoleDiscoBeams[__instance.GetInstanceID()] = new DiscoBeamState {
+     StartDir = startUp,
+     Age = Fix.Zero,
+     RotatedRad = Fix.Zero
+    };
    }
   }
 
@@ -1477,12 +1709,14 @@ namespace BoplDraft {
    } catch { }
   }
 
-  // Tectonic Spike Unique & Crater Radius Common (+20%/tier AoE)
-  public static void MeteorLandPrefix(MeteorSmash __instance) {
-   if (!Plugin.Active || __instance == null) return;
+  // Tectonic Spike Unique, Shatter Bounce Unique, Fire Ball Rare, & Crater Radius Common (+20%/tier AoE)
+  public static bool MeteorLandPrefix(MeteorSmash __instance) {
+   if (!Plugin.Active || __instance == null) return true;
    var info = (PlayerInfo)MetInfoF.GetValue(__instance);
    int pid = info.playerId;
    var ground = MetHitGroundF.GetValue(__instance) as StickyRoundedRectangle;
+   var phy = MetPhyF != null ? MetPhyF.GetValue(__instance) as PlayerPhysics : null;
+   if (ground == null || ground.IsDestroyed) ground = phy != null ? phy.getAttachedGround() : null;
    var body = MetBodyF.GetValue(__instance) as PlayerBody;
 
    // Bigger AoE Common (+20%/tier): emit extra scaled knockback impulse
@@ -1502,11 +1736,31 @@ namespace BoplDraft {
     }
    }
 
+   // Fire Ball Rare: create an explosion on impact that cannot hurt you (+30% size per tier: 100/130/160%)!
+   if (PerkRuntime.Has(pid, "meteor_fireball") && body != null) {
+    Fix expScale = PerkRuntime.FixFromDouble(PerkRuntime.Val(pid, "meteor_fireball") / 100.0);
+    PerkRuntime.SpawnExplosion(body.position, expScale, pid, false);
+   }
+
+   // Shatter Bounce Unique (mutually exclusive with Tectonic Spike): bounce off the platform you hit and destroy it!
+   if (PerkRuntime.Has(pid, "meteor_bounce") && ground != null && !ground.IsDestroyed && body != null) {
+    Vec2 bounceNorm = ground.currentNormal(body.position);
+    if (bounceNorm == Vec2.zero) bounceNorm = Vec2.up;
+    ground.DropAllAttachedPlayers(pid, __instance.playerPushForce);
+    if (phy != null && phy.IsGrounded()) phy.UnGround(true, false);
+    body.position = body.position + bounceNorm * (Fix)1.1;
+    body.selfImposedVelocity = bounceNorm * (Fix)28L;
+    body.externalVelocity = Vec2.zero;
+    var rp = ground.GetComponent<ResizablePlatform>();
+    if (rp != null) rp.RemovePlatform();
+    else Updater.DestroyFix(ground.gameObject);
+    if (MetExitNoGroundM != null) MetExitNoGroundM.Invoke(__instance, null);
+    return false;
+   }
+
    // Tectonic Spike Unique: MeteorSmash.Dash() attaches ground via physics.AttachToGround (leaving hitGround field null!),
    // so read ground from physics.getAttachedGround() and raycast through the platform to the exact opposite side!
    if (PerkRuntime.Has(pid, "meteor_spike")) {
-    var phy = MetPhyF != null ? MetPhyF.GetValue(__instance) as PlayerPhysics : null;
-    if (ground == null || ground.IsDestroyed) ground = phy != null ? phy.getAttachedGround() : null;
     if (ground != null && !ground.IsDestroyed && body != null) {
      Fix charged = (Fix)MetTimePassedF.GetValue(__instance);
      Fix ratio = Fix.Clamp(charged / Fix.Max((Fix)0.5, __instance.maxHoldTime), (Fix)0.6, (Fix)2.4);
@@ -1528,6 +1782,7 @@ namespace BoplDraft {
      AudioManager.Get().Play("spikeRock");
     }
    }
+   return true;
   }
 
   // ==================== PUSH (4 PERKS) ====================
@@ -1686,11 +1941,34 @@ namespace BoplDraft {
    }
   }
 
-  // Living Conduit Unique: immune to own Tesla electricity!
+  // Living Conduit Unique (Tesla) + Home Spikes Unique (own spikes safe) + Hot Blob Unique (forming platform kills enemies)!
   public static bool TeslaSelfImmunePrefix(PlayerCollision __instance, CollisionInformation __0, ref bool __result) {
    if (!Plugin.Active || __instance == null || __0.colliderPP.fixTrans == null) return true;
-   if (!__0.colliderPP.fixTrans.CompareTag("ChainLightning")) return true;
    int pid = __instance.GetPlayerId();
+
+   // Home Spikes Unique: immune to your own spikes!
+   var spike = __0.colliderPP.fixTrans.GetComponent<SpikeAttack>();
+   if (spike != null) {
+    int spOwner;
+    if (PerkRuntime.SpikeOwnerById.TryGetValue(spike.GetInstanceID(), out spOwner) && spOwner == pid && PerkRuntime.Has(pid, "spike_safe")) {
+     __result = false;
+     return false;
+    }
+   }
+
+   // Hot Blob Unique: touching a platform while its owner is forming it kills you!
+   var srr = __0.colliderPP.fixTrans.GetComponent<StickyRoundedRectangle>();
+   if (srr != null) {
+    int hotOwner;
+    if (PerkRuntime.FormingHotPlatforms.TryGetValue(srr.GetInstanceID(), out hotOwner) && hotOwner > 0 && hotOwner != pid && PerkRuntime.AreEnemies(hotOwner, pid)) {
+     if (!__instance.IsInvulnerable) {
+      __result = __instance.killPlayer(hotOwner, true, false, CauseOfDeath.Other);
+      return false;
+     }
+    }
+   }
+
+   if (!__0.colliderPP.fixTrans.CompareTag("ChainLightning")) return true;
    if (!PerkRuntime.Has(pid, "tesla_self_coil")) return true;
    var sl = __0.colliderPP.fixTrans.GetComponent<StretchableLightning>();
    var exp = __0.colliderPP.fixTrans.GetComponent<Explosion>();
@@ -1785,6 +2063,36 @@ namespace BoplDraft {
    TickSpikes(dt);
    TickBlackHoles(dt);
    TickTeslaCoils(dt);
+   TickHotBlobs();
+  }
+
+  // Hot Blob Unique: actively check for any enemies overlapping/standing on a forming platform!
+  static void TickHotBlobs() {
+   if (PerkRuntime.FormingHotPlatforms.Count == 0) return;
+   var plats = UObj.FindObjectsOfType<StickyRoundedRectangle>();
+   var cols = UObj.FindObjectsOfType<PlayerCollision>();
+   for (int i = 0; i < plats.Length; i++) {
+    var srr = plats[i];
+    if (srr == null || srr.IsDestroyed || !srr.gameObject.activeInHierarchy || srr.rr == null) continue;
+    int hotOwner;
+    if (!PerkRuntime.FormingHotPlatforms.TryGetValue(srr.GetInstanceID(), out hotOwner)) continue;
+    for (int j = 0; j < cols.Length; j++) {
+     var col = cols[j];
+     if (col == null || col.IsDestroyed || !col.gameObject.activeInHierarchy || col.IsInvulnerable) continue;
+     int vicPid = col.GetPlayerId();
+     if (vicPid <= 0 || vicPid == hotOwner || !PerkRuntime.AreEnemies(hotOwner, vicPid)) continue;
+     var pb = PerkRuntime.PlayerColBodyField != null ? PerkRuntime.PlayerColBodyField.GetValue(col) as PlayerBody : null;
+     var ft = col.GetComponent<FixTransform>();
+     Vec2 pPos = pb != null ? pb.position : (ft != null ? ft.position : Vec2.zero);
+     var phy = col.GetComponent<PlayerPhysics>();
+     bool attached = phy != null && phy.IsGrounded() && phy.getAttachedGround() == srr;
+     Fix rad = phy != null ? phy.radius : (Fix)0.9;
+     Vec2 closest = srr.GetClosestPoint(pPos);
+     if (attached || Vec2.SqrMagnitude(pPos - closest) <= (rad + (Fix)0.35) * (rad + (Fix)0.35)) {
+      col.killPlayer(hotOwner, true, false, CauseOfDeath.Other);
+     }
+    }
+   }
   }
 
   static void TickSpikes(Fix dt) {
@@ -1930,6 +2238,45 @@ namespace BoplDraft {
      PerkRuntime.BlackHoleWanderTimer[bid] = t;
      Vec2 dir = Vec2.NormalizedSafe(wp - bh.dCircle.position);
      bh.dCircle.position += dir * (Fix)4.2 * dt;
+    }
+
+    // Disco Ball Rare: shoot a rotating clockwise Beam out of the Black Hole (starts immediately, rotates at 2s, eases over 3s)!
+    int dBid = bh.GetInstanceID();
+    DiscoBeamState disco;
+    if (PerkRuntime.Has(pid, "bh_disco") && PerkRuntime.BlackHoleDiscoBeams.TryGetValue(dBid, out disco)) {
+     disco.Age += dt;
+     if (disco.Age >= (Fix)2L) {
+      Fix ease = Fix.Clamp01((disco.Age - (Fix)2L) / (Fix)3L);
+      double degPerSec = PerkRuntime.Val(pid, "bh_disco");
+      Fix radPerSec = PerkRuntime.FixFromDouble(degPerSec * Math.PI / 180.0) * ease;
+      disco.RotatedRad += radPerSec * dt;
+     }
+     Vec2 bDir = Vec2.NormalizedSafe(Vec2.ComplexMul(disco.StartDir, new Vec2(-disco.RotatedRad)));
+     if (bDir == Vec2.zero) bDir = Vec2.up;
+     Vec2 firePos = bh.dCircle.position + bDir * (bh.dCircle.radius + (Fix)0.4);
+     if (firePos.y >= Constants.WATER_HEIGHT || Constants.isSpaceLevel) {
+      var det = DetPhysics.Get();
+      if (det != null) {
+       DetPhysics.BeamColors bCols = default(DetPhysics.BeamColors);
+       var colList = DetPlayerBeamColorsF != null ? DetPlayerBeamColorsF.GetValue(det) as BeamColorList : null;
+       if (colList != null && colList.beamColors != null && colList.beamColors.Length > 0) {
+        int cIdx = Math.Abs(pid - 1) % colList.beamColors.Length;
+        bCols = colList.beamColors[cIdx];
+       }
+       var bb = new DetPhysics.BeamBody {
+        position = firePos,
+        direction = bDir,
+        scale = Fix.One,
+        colors = bCols,
+        timePassed = disco.Age,
+        id = 700000 + Math.Abs(bh.HierarchyNumber),
+        ownerId = pid,
+        ground = null
+       };
+       PerkRuntime.SuppressDiscoBeamRecursion = true;
+       try { det.AddBeamBody(bb); } finally { PerkRuntime.SuppressDiscoBeamRecursion = false; }
+      }
+     }
     }
    }
   }

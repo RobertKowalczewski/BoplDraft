@@ -141,6 +141,9 @@ namespace BoplDraft {
    if (curLvl >= p.EffectiveMaxTier()) return false;
    if (HasExclusiveConflict(p)) return false;
 
+   // Stop offering Long Dash once Mach Speed (infinite dash length) is owned
+   if (String.Equals(p.Id, "dash_length", StringComparison.OrdinalIgnoreCase) && Level("dash_infinite") > 0) return false;
+
    // Stop offering weapon size perks once max scale limit (3.0, i.e. +5 growth stages from base 1.0) is reached!
    if (p.Rarity == Rarity.Common && p.Unit == "stage" && p.Values[0] > 0.0) {
     double curStages = curLvl * p.Values[0];

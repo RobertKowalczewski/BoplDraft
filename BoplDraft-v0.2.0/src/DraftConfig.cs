@@ -160,6 +160,7 @@ namespace BoplDraft {
     if (p.Unit == "stage") return "size stages at Tier 1 / 2 / 3";
     if (p.Unit == "s") return "seconds at Tier 1 / 2 / 3";
     if (p.Unit == "count") return "count at Tier 1 / 2 / 3";
+    if (p.Unit == "deg/s") return "degrees per second at Tier 1 / 2 / 3";
     return "value at Tier 1 / 2 / 3";
    }
    // Unique
@@ -168,6 +169,8 @@ namespace BoplDraft {
    if (p.Unit == "stage") return "size stages";
    if (p.Unit == "s") return "duration in seconds";
    if (p.Unit == "count") return "count / cap";
+   if (p.Unit == "x") return "multiplier";
+   if (p.Unit == "deg/s") return "degrees per second";
    return "";
   }
 
@@ -203,6 +206,8 @@ namespace BoplDraft {
    string num = signed ? FmtSigned(v) : FmtNum(v);
    if (unit == "%") return num + "%";
    if (unit == "s") return FmtNum(v) + "s";
+   if (unit == "deg/s") return FmtNum(v) + "deg/s";
+   if (unit == "x") return FmtNum(v) + "x";
    return num;
   }
 
@@ -529,6 +534,7 @@ namespace BoplDraft {
    string t = s.Trim();
    if (t.EndsWith("stages", StringComparison.OrdinalIgnoreCase)) t = t.Substring(0, t.Length - 6).Trim();
    else if (t.EndsWith("stage", StringComparison.OrdinalIgnoreCase)) t = t.Substring(0, t.Length - 5).Trim();
+   else if (t.EndsWith("deg/s", StringComparison.OrdinalIgnoreCase)) t = t.Substring(0, t.Length - 5).Trim();
    else if (t.EndsWith("sec", StringComparison.OrdinalIgnoreCase)) t = t.Substring(0, t.Length - 3).Trim();
    else if (t.EndsWith("s", StringComparison.OrdinalIgnoreCase)) t = t.Substring(0, t.Length - 1).Trim();
    else if (t.EndsWith("%", StringComparison.Ordinal)) t = t.Substring(0, t.Length - 1).Trim();
