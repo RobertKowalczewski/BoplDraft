@@ -61,6 +61,8 @@ namespace BoplDraft {
   static float roundStartedAt;
   static readonly Dictionary<int, int> deathsAtRoundStart = new Dictionary<int, int>();
   static readonly FieldInfo PlayerGamesWonField = AccessTools.Field(typeof(Player), "<GamesWon>k__BackingField");
+  static readonly FieldInfo TimeBeforeSuddenDeathField = AccessTools.Field(typeof(GameSessionHandler), "TimeBeforeSuddenDeath");
+  static Fix currentRoundSuddenDeathTime = (Fix)45L;
 
   internal static bool HooksReady { get { return hooksReady; } }
   internal static bool Online { get { return GameLobby.isOnlineGame && !GameLobby.isPlayingAReplay; } }
@@ -139,6 +141,13 @@ namespace BoplDraft {
 
   public static void LevelInit(GameSessionHandler __instance) {
    if (__instance != null && __instance.teamColors != null) CachedTeamColors = __instance.teamColors;
+   currentRoundSuddenDeathTime = (Fix)45L;
+   if (__instance != null && TimeBeforeSuddenDeathField != null) {
+    try {
+     Fix sd = (Fix)TimeBeforeSuddenDeathField.GetValue(__instance);
+     if (sd > (Fix)4L) currentRoundSuddenDeathTime = sd;
+    } catch { }
+   }
    EnsureDriver("level Init", true);
   }
 
@@ -192,8 +201,9 @@ namespace BoplDraft {
     Patch(typeof(CharacterStatsList), "OnClick_AbilitySelect", "GuardNativeStats", null);
     Patch(typeof(CharacterStatsList), "OnNextLevelWasSuggested", "GuardNativeStats", null);
     Patch(typeof(CharacterStatsList), "SuggestBacktoAbilitySelect", "GuardNativeStats", null);
-    Patch(typeof(AbilitySpawner), "Spawn", "BlockPickups", null);
-    Patch(typeof(DynamicAbilityPickup), "OnCollide", "BlockPickups", null);
+    Patch(typeof(AbilitySpawner), "UpdateSim", "AllowMidRoundPickupsPrefix", null);
+    Patch(typeof(AbilitySpawner), "Spawn", "AllowMidRoundPickupsPrefix", null);
+    Patch(typeof(DynamicAbilityPickup), "OnCollide", "AllowMidRoundPickupsPrefix", null);
     Patch(typeof(SlimeController), "DropAbilities", "BlockPickups", null);
 
     // Modular new perk runtime patches (all old v0.2.0 perks removed!)
@@ -256,6 +266,14 @@ namespace BoplDraft {
    return !(Active && delayedSpawn != null && (State == DraftPhase.Initial || State == DraftPhase.Reveal || State == DraftPhase.Ready));
   }
   public static bool BlockPickups() { return !Active; }
+  // In the first 5 rounds (Rounds 1-5, i.e. Match.Rounds < 5), enable random weapon pickups once half the round (half of TimeBeforeSuddenDeath) has passed!
+  public static bool AllowMidRoundPickupsPrefix() {
+   if (!Active) return true;
+   if (SandboxMode || Match == null || State != DraftPhase.Fighting) return false;
+   if (Match.Rounds >= 5) return false;
+   Fix halfTime = currentRoundSuddenDeathTime * (Fix)0.5;
+   return Updater.SimTimeSinceLevelLoaded >= halfTime;
+  }
   static List<Player> Players() { return PlayerHandler.Get().PlayerList(); }
   internal static void LoadCatalogInternal() { LoadCatalog(); }
 

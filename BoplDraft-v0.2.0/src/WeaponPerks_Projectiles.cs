@@ -103,7 +103,7 @@ namespace BoplDraft {
    h.Patch(AccessTools.Method(typeof(SparkShot), "Fire"), null, new HarmonyMethod(typeof(WeaponPerks_Projectiles), "SparkFirePostfix"));
    h.Patch(AccessTools.Method(typeof(SparkShot), "UpdateSim"), new HarmonyMethod(typeof(WeaponPerks_Projectiles), "SparkUpdatePrefix"), new HarmonyMethod(typeof(WeaponPerks_Projectiles), "SparkUpdatePostfix"));
    h.Patch(AccessTools.Method(typeof(SparkShot), "Finish"), new HarmonyMethod(typeof(WeaponPerks_Projectiles), "SparkFinishPrefix"), null);
-   h.Patch(AccessTools.Method(typeof(Missile), "OnCollide"), new HarmonyMethod(typeof(WeaponPerks_Projectiles), "MissileCollidePrefix"), null);
+   h.Patch(AccessTools.Method(typeof(Missile), "OnCollide"), new HarmonyMethod(typeof(WeaponPerks_Projectiles), "MissileCollidePrefix"), new HarmonyMethod(typeof(WeaponPerks_Projectiles), "MissileCollidePostfix"));
    h.Patch(AccessTools.Method(typeof(Missile), "UpdateSim"), null, new HarmonyMethod(typeof(WeaponPerks_Projectiles), "MissileUpdatePostfix"));
 
    // Mine
@@ -731,6 +731,7 @@ namespace BoplDraft {
    var hb = ArrowHitboxF.GetValue(__instance) as DPhysicsCircle;
    if (hb != null) hb.enabled = true;
    int aid = __instance.GetInstanceID();
+   PerkRuntime.StuckArrowOwners[aid] = pid;
    if (!PerkRuntime.StuckArrowTimers.ContainsKey(aid)) {
     PerkRuntime.StuckArrowTimers[aid] = PerkRuntime.FixFromDouble(PerkRuntime.Val(pid, "bow_stuck_lethal"));
    }
@@ -1032,10 +1033,10 @@ namespace BoplDraft {
       bm.Missile.SteerAnimation(Vec2.Cross(aim, bm.Body.up) < Fix.Zero);
      }
      bm.Body.up = nextDir;
-     Fix spd = Fix.Max(bm.MinSpeed, Vec2.Magnitude(bm.Body.velocity));
+     // Bluetooth: slow missile back down to controlled steering speed when regaining control (unless Kamikaze jump boost is held)!
+     Fix spd = bm.MinSpeed;
      if (PerkRuntime.Has(pid, "missile_kamikaze") && p.JumpButton_isDown()) {
-      Fix boostSpd = bm.MinSpeed * (Fix)2L;
-      if (spd < boostSpd) spd = boostSpd;
+      spd = bm.MinSpeed * (Fix)2L;
      }
      bm.Body.velocity = nextDir * spd;
     }
@@ -1122,6 +1123,34 @@ namespace BoplDraft {
    pendingExplosionOwner = item != null ? item.OwnerId : -1;
    pendingExplosionSource = "Missile";
    return true;
+  }
+
+  static Explosion lastMissileExplosion;
+  static int lastMissileExplosionOwner = -1;
+
+  public static void MissileCollidePostfix(Missile __instance) {
+   if (!Plugin.Active || lastMissileExplosion == null || lastMissileExplosion.IsDestroyed) {
+    lastMissileExplosion = null;
+    lastMissileExplosionOwner = -1;
+    return;
+   }
+   int owner = lastMissileExplosionOwner;
+   var exp = lastMissileExplosion;
+   lastMissileExplosion = null;
+   lastMissileExplosionOwner = -1;
+   if (owner <= 0) return;
+   Fix mult = PerkRuntime.IncreaseFix(owner, "missile_exp_size");
+   if (mult != Fix.One) {
+    // Missile.OnCollide overwrites IPhysicsCollider.Scale = missile.fixTrans.Scale AFTER Explosion.Init(),
+    // so apply Warhead Size multiplier here onto BOTH the actual physics hitbox and transform!
+    var col = exp.GetComponent<IPhysicsCollider>();
+    if (col != null) {
+     Fix targetScale = Fix.Clamp(col.Scale * mult, (Fix)0.2, (Fix)6L);
+     col.Scale = targetScale;
+    } else {
+     exp.transform.localScale *= (float)mult;
+    }
+   }
   }
 
   public static void MissileUpdatePostfix(Missile __instance, Fix __0) {
@@ -1242,7 +1271,10 @@ namespace BoplDraft {
 
    string perk = src == "Grenade" ? "grenade_exp_size" :
     (src == "Mine" ? "mine_exp_size" : (src == "Missile" ? "missile_exp_size" : null));
-   if (perk != null) {
+   if (src == "Missile") {
+    lastMissileExplosion = __instance;
+    lastMissileExplosionOwner = owner;
+   } else if (perk != null) {
     Fix mult = PerkRuntime.IncreaseFix(owner, perk);
     if (mult != Fix.One) {
      var dc = __instance.GetComponent<DPhysicsCircle>();

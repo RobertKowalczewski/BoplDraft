@@ -97,7 +97,7 @@ namespace BoplDraft {
    // Rock
    h.Patch(AccessTools.Method(typeof(BounceBall), "OnEnterAbility"), null, new HarmonyMethod(typeof(WeaponPerks_Mobility), "RockEnterPostfix"));
    h.Patch(AccessTools.Method(typeof(BounceBall), "LateUpdateSim"), new HarmonyMethod(typeof(WeaponPerks_Mobility), "RockLateUpdatePrefix"), null);
-   h.Patch(AccessTools.Method(typeof(BounceBall), "OnCollide"), null, new HarmonyMethod(typeof(WeaponPerks_Mobility), "RockCollidePostfix"));
+   h.Patch(AccessTools.Method(typeof(BounceBall), "OnCollide"), new HarmonyMethod(typeof(WeaponPerks_Mobility), "RockCollidePrefix"), new HarmonyMethod(typeof(WeaponPerks_Mobility), "RockCollidePostfix"));
    h.Patch(AccessTools.Method(typeof(BounceBall), "EnterAbilityClearRope"), new HarmonyMethod(typeof(WeaponPerks_Mobility), "RockClearRopePrefix"), null);
    h.Patch(AccessTools.Method(typeof(PlayerCollision), "KillPlayerOnCollision"), new HarmonyMethod(typeof(WeaponPerks_Mobility), "MobilityCloneCollisionPrefix"), null);
 
@@ -634,9 +634,35 @@ namespace BoplDraft {
    return true;
   }
 
+  static bool IsSameOwnerRockTwinCollision(BounceBall self, CollisionInformation col) {
+   if (self == null || col.colliderPP.fixTrans == null) return false;
+   var otherGo = col.colliderPP.fixTrans.gameObject;
+   if (otherGo == null) return false;
+   var otherRock = otherGo.GetComponent<BounceBall>();
+   if (otherRock == null) return false;
+   int selfId = self.GetInstanceID();
+   int otherId = otherRock.GetInstanceID();
+   int selfOwner = 0, otherOwner = 0;
+   bool selfIsClone = PerkRuntime.RockCloneOwnerById.TryGetValue(selfId, out selfOwner);
+   bool otherIsClone = PerkRuntime.RockCloneOwnerById.TryGetValue(otherId, out otherOwner);
+   if (!selfIsClone && !otherIsClone) return false;
+   if (!selfIsClone) selfOwner = ((PlayerInfo)RockInfoF.GetValue(self)).playerId;
+   if (!otherIsClone) otherOwner = ((PlayerInfo)RockInfoF.GetValue(otherRock)).playerId;
+   return selfOwner > 0 && selfOwner == otherOwner;
+  }
+
+  // Prevent violent playerCollisionBounce rocket launch between a player's Rock and their Twin Boulder clone
+  // while letting DetPhysics circle-circle collision smoothly separate them!
+  public static bool RockCollidePrefix(BounceBall __instance, CollisionInformation __0) {
+   if (!Plugin.Active || __instance == null || __instance.IsDestroyed) return true;
+   if (IsSameOwnerRockTwinCollision(__instance, __0)) return false;
+   return true;
+  }
+
   // Pinball Rock Rare (+40%/+80%/+120% bounce strength): apply lively pinball bounce impulse on wall/object collisions!
   public static void RockCollidePostfix(BounceBall __instance, CollisionInformation __0) {
    if (!Plugin.Active || __instance == null || __instance.IsDestroyed) return;
+   if (IsSameOwnerRockTwinCollision(__instance, __0)) return;
    var info = (PlayerInfo)RockInfoF.GetValue(__instance);
    int pid = info.playerId;
    double bouncePct = PerkRuntime.Val(pid, "rock_bounce");
@@ -1089,6 +1115,8 @@ namespace BoplDraft {
      if (col != null && player != null) {
       var decoy = col.SpawnClone(player, sc, sc.GetPos());
       if (decoy != null) {
+       // Never count hologram decoy in playersAndClonesStillAlive so it can NEVER stall a round or consume Revive!
+       if (player.playersAndClonesStillAlive > 1) player.playersAndClonesStillAlive--;
        decoy.isAbilitylessClone = true;
        PerkRuntime.ActiveDecoySlimes.Add(decoy.GetInstanceID());
        var rens = decoy.GetComponentsInChildren<SpriteRenderer>(true);

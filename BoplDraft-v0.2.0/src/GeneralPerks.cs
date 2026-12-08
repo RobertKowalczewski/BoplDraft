@@ -55,6 +55,14 @@ namespace BoplDraft {
    h.Patch(AccessTools.Method(typeof(Player), "Kill"), null, new HarmonyMethod(typeof(GeneralPerks), "PlayerKillPostfix"));
    h.Patch(AccessTools.Method(typeof(PlayerCollision), "KillPlayerOnCollision"), new HarmonyMethod(typeof(GeneralPerks), "CollisionInvulnSquishPrefix"), null);
    h.Patch(AccessTools.Method(typeof(PlayerCollision), "killPlayer"), new HarmonyMethod(typeof(GeneralPerks), "SpawnInvulnKillGuardPrefix"), null);
+   // Block clicking inside F9 Sandbox Editor from casting abilities (both Local & Online Sandbox!)
+   h.Patch(AccessTools.Method(typeof(InputUpdater), "OnAbility0"), new HarmonyMethod(typeof(GeneralPerks), "SandboxBlockAbilityInputPrefix"), null);
+   h.Patch(AccessTools.Method(typeof(InputUpdater), "OnAbility1"), new HarmonyMethod(typeof(GeneralPerks), "SandboxBlockAbilityInputPrefix"), null);
+   h.Patch(AccessTools.Method(typeof(InputUpdater), "OnAbility2"), new HarmonyMethod(typeof(GeneralPerks), "SandboxBlockAbilityInputPrefix"), null);
+  }
+
+  public static bool SandboxBlockAbilityInputPrefix() {
+   return !DraftUI.IsSandboxEditorOpen;
   }
 
   public static void ResetPhysicsCache() {
@@ -94,13 +102,6 @@ namespace BoplDraft {
     int platOwner;
     if (PerkRuntime.PlatformOwnerByRR.TryGetValue(rrId, out platOwner) && platOwner == playerId) {
      mult *= PerkRuntime.IncreaseMul(playerId, "plat_home_buff");
-    }
-    // Check Push Sticky Slow from other players
-    foreach (var kv in PerkRuntime.PushSlowedPlatformsByPlayer) {
-     if (kv.Key == playerId) continue;
-     if (kv.Value.Contains(rrId)) {
-      mult *= PerkRuntime.ReductionMul(kv.Key, "push_slow", 0.1);
-     }
     }
    }
 
@@ -678,30 +679,28 @@ namespace BoplDraft {
    if (float.IsNaN(__0) || float.IsInfinity(__0)) __0 = 1f;
   }
 
-  // Scavenger (General Unique): kill resets all weapon cooldowns!
-  // Also triggers Revival Martyr Bomb!
   public static void PlayerKillPostfix(Player __instance, int __0) {
    if (!Plugin.Active || __instance == null) return;
    int victimId = __instance.Id;
-   int killerId = __0;
    if (!__instance.IsAlive) {
     PerkRuntime.TimeStopSavedCharge.Remove(victimId);
     NegativePerks.OnPlayerKilled(victimId);
    }
-   if (killerId > 0 && killerId != victimId && PerkRuntime.AreEnemies(killerId, victimId)) {
-    if (PerkRuntime.Has(killerId, "gen_scavenger")) {
-     PerkRuntime.ResetAllCooldownsForPlayer(killerId);
-    }
-   }
   }
 
-  // Ensure 2s Round-Start Invincibility & Revival Grace Period Invincibility protect across any ability transform!
+  // Intercept Decoy Clone death so it pops cleanly into smoke without consuming Revive or stalling the round,
+  // and ensure 2s Round-Start Invincibility & Revival Grace Period Invincibility protect across any ability transform!
   public static bool SpawnInvulnKillGuardPrefix(PlayerCollision __instance, int __0, bool __1, bool __2, CauseOfDeath __3, ref bool __result) {
-   if (!Plugin.Active || __instance == null || __2) return true;
+   if (!Plugin.Active || __instance == null) return true;
+   var sc = __instance.GetComponent<SlimeController>();
+   if (sc != null && PerkRuntime.ActiveDecoySlimes.Contains(sc.GetInstanceID())) {
+    PerkRuntime.DestroyDecoySlime(sc, true);
+    __result = false;
+    return false;
+   }
+   if (__2) return true;
    int pid = PerkRuntime.GetCollisionPlayerId(__instance);
    if (pid <= 0) return true;
-   var sc = __instance.GetComponent<SlimeController>();
-   if (sc != null && PerkRuntime.ActiveDecoySlimes.Contains(sc.GetInstanceID())) return true;
    Fix rem;
    if (PerkRuntime.RoundSpawnInvulnTimers.TryGetValue(pid, out rem) && rem > Fix.Zero) {
     __instance.SetInvulnerable(true, InvulnBits.RoundSpawn);

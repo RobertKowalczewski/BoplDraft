@@ -63,11 +63,13 @@ namespace BoplDraft {
   System.Action pending;
   internal bool HasTicked { get; private set; }
   internal bool HasRendered { get; private set; }
+  static DraftUI activeInstance;
+  internal static bool IsSandboxEditorOpen { get { return activeInstance != null && activeInstance.sandboxEditor; } }
   bool guiEntered, legacyError;
   int lastToggleFrame = -1;
 
-  public void Awake() { Plugin.Diagnostic("Draft UI Awake reached"); }
-  public void OnEnable() { Plugin.Diagnostic("Draft UI OnEnable reached"); }
+  public void Awake() { activeInstance = this; Plugin.Diagnostic("Draft UI Awake reached"); }
+  public void OnEnable() { activeInstance = this; Plugin.Diagnostic("Draft UI OnEnable reached"); }
   public void Start() { Plugin.Diagnostic("Draft UI Start reached"); RefreshSaveInfo(); }
   public void OnDestroy() {
    DestroyTex(roundedTexture);
@@ -81,6 +83,7 @@ namespace BoplDraft {
    DestroyTex(boplBrowsTex);
    DestroyTex(boplRedEyesTex);
    DestroyTex(boplHornsTex);
+   if (activeInstance == this) activeInstance = null;
    Plugin.Diagnostic("Draft UI destroyed");
   }
 

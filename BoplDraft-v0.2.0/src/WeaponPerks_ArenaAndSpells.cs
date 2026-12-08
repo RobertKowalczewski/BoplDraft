@@ -760,32 +760,11 @@ namespace BoplDraft {
    }
   }
 
-  // Chain Spikes Rare: trigger directly when a SpikeAttack collides with a DIFFERENT platform!
-  public static void SpikeAttackCollidePostfix(SpikeAttack __instance, CollisionInformation __0) {
-   if (!Plugin.Active || __instance == null || __instance.IsDestroyed) return;
-   if (__0.layer != LayerMask.NameToLayer("wall") || __0.colliderPP.fixTrans == null) return;
-   int sid = __instance.GetInstanceID();
-   int chainLeft;
-   if (!PerkRuntime.SpikeChainRemaining.TryGetValue(sid, out chainLeft) || chainLeft <= 0) return;
-   int owner;
-   if (!PerkRuntime.SpikeOwnerById.TryGetValue(sid, out owner) || owner <= 0) return;
-   var srcGround = SpikeAttGroundF.GetValue(__instance) as StickyRoundedRectangle;
-   var other = __0.colliderPP.fixTrans.GetComponent<StickyRoundedRectangle>();
-   if (other == null || other.IsDestroyed) return;
-   if (srcGround != null && (other == srcGround || other.gameObject.GetInstanceID() == srcGround.gameObject.GetInstanceID())) return;
-   HashSet<int> visited;
-   if (!PerkRuntime.SpikeVisitedPlatforms.TryGetValue(sid, out visited) || visited == null) {
-    visited = new HashSet<int>();
-    if (srcGround != null) visited.Add(srcGround.gameObject.GetInstanceID());
-    PerkRuntime.SpikeVisitedPlatforms[sid] = visited;
-   }
-   if (!visited.Add(other.gameObject.GetInstanceID())) return;
-   var ft = SpikeFtF.GetValue(__instance) as FixTransform;
-   Fix sc = ft != null ? ft.Scale : Fix.One;
+  static void SpawnChainSpike(int srcSid, int owner, StickyRoundedRectangle other, HashSet<int> visited, int chainLeft, Fix sc) {
    int castId;
-   if (!PerkRuntime.SpikeCastIdBySpike.TryGetValue(sid, out castId)) castId = sid;
+   if (!PerkRuntime.SpikeCastIdBySpike.TryGetValue(srcSid, out castId)) castId = srcSid;
 
-   // Chain Spikes: when Chain Spikes are created for a new cast, remove all previous Chain Spikes owned by this player!
+   // When Chain Spikes are created for a new cast, remove ALL previous Chain Spikes owned by this player!
    int lastChainCast;
    bool hasLastChain = PerkRuntime.LastChainCastIdByPlayer.TryGetValue(owner, out lastChainCast);
    List<SpikeAttack> chainList;
@@ -812,7 +791,32 @@ namespace BoplDraft {
     PerkRuntime.SpikeCastIdBySpike[spawnedId] = castId;
     chainList.Add(spawned);
    }
-   PerkRuntime.SpikeChainRemaining[sid] = chainLeft - 1;
+   PerkRuntime.SpikeChainRemaining[srcSid] = chainLeft - 1;
+  }
+
+  // Chain Spikes Rare: trigger directly when a SpikeAttack collides with a DIFFERENT platform!
+  public static void SpikeAttackCollidePostfix(SpikeAttack __instance, CollisionInformation __0) {
+   if (!Plugin.Active || __instance == null || __instance.IsDestroyed) return;
+   if (__0.layer != LayerMask.NameToLayer("wall") || __0.colliderPP.fixTrans == null) return;
+   int sid = __instance.GetInstanceID();
+   int chainLeft;
+   if (!PerkRuntime.SpikeChainRemaining.TryGetValue(sid, out chainLeft) || chainLeft <= 0) return;
+   int owner;
+   if (!PerkRuntime.SpikeOwnerById.TryGetValue(sid, out owner) || owner <= 0) return;
+   var srcGround = SpikeAttGroundF.GetValue(__instance) as StickyRoundedRectangle;
+   var other = __0.colliderPP.fixTrans.GetComponent<StickyRoundedRectangle>();
+   if (other == null || other.IsDestroyed) return;
+   if (srcGround != null && (other == srcGround || other.gameObject.GetInstanceID() == srcGround.gameObject.GetInstanceID())) return;
+   HashSet<int> visited;
+   if (!PerkRuntime.SpikeVisitedPlatforms.TryGetValue(sid, out visited) || visited == null) {
+    visited = new HashSet<int>();
+    if (srcGround != null) visited.Add(srcGround.gameObject.GetInstanceID());
+    PerkRuntime.SpikeVisitedPlatforms[sid] = visited;
+   }
+   if (!visited.Add(other.gameObject.GetInstanceID())) return;
+   var ft = SpikeFtF.GetValue(__instance) as FixTransform;
+   Fix sc = ft != null ? ft.Scale : Fix.One;
+   SpawnChainSpike(sid, owner, other, visited, chainLeft, sc);
   }
   public static void SpikeCastPostfix(Spike __instance) {
    if (!Plugin.Active || __instance == null) return;
@@ -1065,20 +1069,6 @@ namespace BoplDraft {
    if (!Plugin.Active || __instance == null) return;
    int pid = TsCasterF != null ? (int)TsCasterF.GetValue(__instance) : __instance.GetPlayerId();
    PerkRuntime.ActiveTimeStopCasters.Remove(pid);
-   // Temporal Anchor Unique: return to channel start position when Time Stop ends!
-   Vec2 startPos;
-   if (PerkRuntime.Has(pid, "time_rewind") && PerkRuntime.TimeStopStartPosByPlayer.TryGetValue(pid, out startPos)) {
-    var slimes = UObj.FindObjectsOfType<SlimeController>();
-    for (int i = 0; i < slimes.Length; i++) {
-     var sc = slimes[i];
-     if (sc == null || sc.IsDestroyed || sc.playerNumber != pid || !sc.gameObject.activeInHierarchy) continue;
-     if (sc.playerPhysics != null && sc.playerPhysics.IsGrounded()) sc.playerPhysics.UnGround(true, false);
-     sc.body.position = startPos;
-     sc.body.selfImposedVelocity = Vec2.zero;
-     sc.body.externalVelocity = Vec2.zero;
-     break;
-    }
-   }
   }
 
   // ==================== PLATFORM (7 PERKS) ====================
@@ -1736,20 +1726,41 @@ namespace BoplDraft {
     }
    }
 
+   // Crushing Impact Rare (+30%/+60%/+90%): slam the impacted platform visibly in the smash direction!
+   if (PerkRuntime.Has(pid, "meteor_crush") && ground != null && !ground.IsDestroyed && body != null) {
+    var gb = ground.GetGroundBody();
+    if (gb != null && !gb.IsDestroyed) {
+     Vec2 smashDir = Vec2.down;
+     if (PerkRuntime.Has(pid, "meteor_aim")) {
+      var p = PlayerHandler.Get() != null ? PlayerHandler.Get().GetPlayer(pid) : null;
+      if (p != null) {
+       Vec2 av = Vec2.NormalizedSafe(p.AimVector());
+       if (av != Vec2.zero) smashDir = av;
+      }
+     }
+     Fix crushPct = PerkRuntime.FixFromDouble(PerkRuntime.Val(pid, "meteor_crush") / 100.0);
+     Fix charged = MetTimePassedF != null ? (Fix)MetTimePassedF.GetValue(__instance) : Fix.One;
+     Fix chargeBoost = Fix.Clamp(charged / Fix.Max((Fix)0.4, __instance.maxHoldTime), (Fix)0.6, (Fix)2L);
+     Fix kick = (Fix)11L * crushPct * chargeBoost;
+     gb.velocity += smashDir * kick;
+     gb.AddForceAtPosition(smashDir * ((Fix)900L * crushPct * chargeBoost), body.position, ForceMode2D.Impulse);
+    }
+   }
+
    // Fire Ball Rare: create an explosion on impact that cannot hurt you (+30% size per tier: 100/130/160%)!
    if (PerkRuntime.Has(pid, "meteor_fireball") && body != null) {
     Fix expScale = PerkRuntime.FixFromDouble(PerkRuntime.Val(pid, "meteor_fireball") / 100.0);
     PerkRuntime.SpawnExplosion(body.position, expScale, pid, false);
    }
 
-   // Shatter Bounce Unique (mutually exclusive with Tectonic Spike): bounce off the platform you hit and destroy it!
+   // Shatter Bounce Unique (mutually exclusive with Tectonic Spike): bounce off the platform you hit (+100% bigger jump) and destroy it!
    if (PerkRuntime.Has(pid, "meteor_bounce") && ground != null && !ground.IsDestroyed && body != null) {
     Vec2 bounceNorm = ground.currentNormal(body.position);
     if (bounceNorm == Vec2.zero) bounceNorm = Vec2.up;
     ground.DropAllAttachedPlayers(pid, __instance.playerPushForce);
     if (phy != null && phy.IsGrounded()) phy.UnGround(true, false);
     body.position = body.position + bounceNorm * (Fix)1.1;
-    body.selfImposedVelocity = bounceNorm * (Fix)28L;
+    body.selfImposedVelocity = bounceNorm * (Fix)56L;
     body.externalVelocity = Vec2.zero;
     var rp = ground.GetComponent<ResizablePlatform>();
     if (rp != null) rp.RemovePlatform();
@@ -1796,20 +1807,6 @@ namespace BoplDraft {
    var phy = PushPhyF.GetValue(__instance) as PlayerPhysics;
    var ground = phy != null ? phy.getAttachedGround() : null;
    if (ground != null && !ground.IsDestroyed) {
-    // Sticky Push Rare: track last 1/2/3 pushed blocks
-    int slowCap = PerkRuntime.Level(pid, "push_slow");
-    if (slowCap > 0) {
-     List<int> list;
-     if (!PerkRuntime.PushSlowedPlatformsByPlayer.TryGetValue(pid, out list)) {
-      list = new List<int>();
-      PerkRuntime.PushSlowedPlatformsByPlayer[pid] = list;
-     }
-     int gid = ground.GetInstanceID();
-     list.Remove(gid);
-     list.Add(gid);
-     while (list.Count > slowCap) list.RemoveAt(0);
-    }
-
     // Crushing Grip Unique: smoothly shrink pushed platform to lowest size using Shrink Ray's ScaleChanger & sound
     // so all attached objects (Spikes, Coils, Engines) automatically reposition cleanly instead of levitating!
     if (PerkRuntime.Has(pid, "push_shrink") && ground.rr != null) {
@@ -2043,15 +2040,39 @@ namespace BoplDraft {
    if (dupes > 0) {
     Fix spd = Vec2.Magnitude(fired.velocity);
     Vec2 dir = spd > (Fix)0.01 ? (fired.velocity / spd) : Vec2.NormalizedSafe(__0);
-    Vec2[] dirs = PerkRuntime.BuildFanDirections(dir, dupes, 10.0);
+    Vec2[] dirs = PerkRuntime.BuildFanDirections(dir, dupes, 12.0);
+    var origMis = fired.GetComponent<Missile>();
+    int misGroupId = 0;
+    int misSafeUntil = Updater.SimulationTicks + 35;
+    int ownerSafeUntil = Updater.SimulationTicks + 14;
+    if (origMis != null) {
+     misGroupId = ++PerkRuntime.NextMissileSiblingGroup;
+     int omid = origMis.GetInstanceID();
+     PerkRuntime.MissileSiblingGroup[omid] = misGroupId;
+     PerkRuntime.MissileSiblingSafeUntilTick[omid] = misSafeUntil;
+     PerkRuntime.MissileOwnerSafeUntilTick[omid] = ownerSafeUntil;
+    }
+    Fix sep = origMis != null ? ((Fix)1.8 * Fix.Max(Fix.One, fired.Scale)) : (Fix)1.2;
     for (int i = 1; i < dirs.Length; i++) {
-     var copyGo = ShootDuplicator.DuplicateObject(fired.position + dirs[i] * (Fix)1.2, fired.gameObject, 1200);
+     var copyGo = ShootDuplicator.DuplicateObject(fired.position + dirs[i] * sep, fired.gameObject, 1200);
      var cb = copyGo != null ? copyGo.GetComponent<BoplBody>() : null;
      if (cb != null) {
       cb.velocity = dirs[i] * spd;
       cb.Scale = fired.Scale;
       var it = cb.GetComponent<Item>();
       if (it != null) it.OwnerId = pid;
+      if (origMis != null) {
+       var cm = cb.GetComponent<Missile>();
+       if (cm != null) {
+        int cmid = cm.GetInstanceID();
+        PerkRuntime.MissileSiblingGroup[cmid] = misGroupId;
+        PerkRuntime.MissileSiblingSafeUntilTick[cmid] = misSafeUntil;
+        PerkRuntime.MissileOwnerSafeUntilTick[cmid] = ownerSafeUntil;
+        cb.up = dirs[i];
+        double turnMul = PerkMath.TurnRateMultiplier(PerkRuntime.Val(pid, "missile_turn"));
+        WeaponPerks_Projectiles.RegisterActiveMissile(pid, cm, cb, (Fix)5.5 * PerkRuntime.FixFromDouble(turnMul));
+       }
+      }
      }
     }
    }
@@ -2182,12 +2203,7 @@ namespace BoplDraft {
       var other = hits[k].fixTrans.GetComponent<StickyRoundedRectangle>();
       if (other == null || other.IsDestroyed || other == srr || other.gameObject.GetInstanceID() == srr.gameObject.GetInstanceID()) continue;
       if (!visited.Add(other.gameObject.GetInstanceID())) continue;
-      var spawned = PerkRuntime.SpawnSpikeOnPlatform(other, Updater.RandomFix(Fix.Zero, Fix.One), ft.Scale, owner, true);
-      if (spawned != null) {
-       PerkRuntime.SpikeChainRemaining[spawned.GetInstanceID()] = chainLeft - 1;
-       PerkRuntime.SpikeVisitedPlatforms[spawned.GetInstanceID()] = new HashSet<int>(visited);
-      }
-      PerkRuntime.SpikeChainRemaining[sid] = chainLeft - 1;
+      SpawnChainSpike(sid, owner, other, visited, chainLeft, ft.Scale);
       break;
      }
     }

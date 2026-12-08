@@ -30,6 +30,7 @@ public static class CoreTests {
   } else {
    var groupsInOffer = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
    int cursesInOffer = 0;
+   int weaponsInOffer = 0;
    foreach (var c in offers) {
     if (c.Kind == Kind.Perk) {
      var p = Catalog.Perk(c.Id);
@@ -42,11 +43,15 @@ public static class CoreTests {
       Check(groupsInOffer.Add(p.ExclusiveGroup), "no mutually exclusive pair in same offer: " + p.ExclusiveGroup);
      }
     } else {
+     weaponsInOffer++;
      Check(b.MaxWeaponSlots > 0, "no weapon offered when 0 slots");
      Check(!b.Equipped(c.Id), "no already-owned weapon offered");
     }
    }
    Check(cursesInOffer <= 1, "at most 1 Devil's Bargain bonus card per offer");
+   if (b.MaxWeaponSlots > 0 && b.Weapons.Count >= b.MaxWeaponSlots) {
+    Check(weaponsInOffer <= 1, "at most 1 weapon card per offer when all weapon slots filled (got " + weaponsInOffer + ")");
+   }
   }
  }
 
@@ -55,7 +60,11 @@ public static class CoreTests {
    DraftConfig.ResetAllToDefaults();
    var weapons = Weapons();
    Check(weapons.Count == 29, "roster count 29");
-   Check(Catalog.Perks.Count == 263, "catalog count 263 (got " + Catalog.Perks.Count + ")");
+   Check(Catalog.Perks.Count == 260, "catalog count 260 (got " + Catalog.Perks.Count + ")");
+   Check(Catalog.Perk("gen_scavenger") == null, "Scavenger removed");
+   Check(Catalog.Perk("time_rewind") == null, "Temporal Anchor removed");
+   Check(Catalog.Perk("push_slow") == null, "Sticky Push removed");
+   Check(Math.Abs(Catalog.Perk("invis_speed").Val(0) - 40.0) < 1e-6 && Math.Abs(Catalog.Perk("invis_speed").Val(1) - 80.0) < 1e-6 && Math.Abs(Catalog.Perk("invis_speed").Val(2) - 120.0) < 1e-6, "Phantom Sprint 40/80/120");
    Check(Catalog.Perks.Count(p => p.IsNegative) == 12, "12 Devil's Bargain negative perks");
    Check(Catalog.Perks.Count(p => p.IsNegative && p.ClientOnly) == 3, "3 client-sided curses");
    Check(Catalog.Perk("gen_dark_pact") != null && Catalog.Perk("gen_dark_pact").Rarity == Rarity.Rare && Math.Abs(Catalog.Perk("gen_dark_pact").Val(0) - 20.0) < 1e-6 && Math.Abs(Catalog.Perk("gen_dark_pact").Val(2) - 60.0) < 1e-6, "gen_dark_pact tiers 20/40/60");
@@ -76,7 +85,7 @@ public static class CoreTests {
    Check(Catalog.Perk("rock_panic") != null && Math.Abs(Catalog.Perk("rock_panic").Val(0) - 2.0) < 1e-6, "rock_panic value");
 
    foreach (var w in weapons) {
-    Check(Catalog.Perks.Count(p => p.Weapon == w.Id) >= 4, "at least 4 perks for " + w.Id);
+    Check(Catalog.Perks.Count(p => p.Weapon == w.Id) >= 3, "at least 3 perks for " + w.Id);
    }
    foreach (var p in Catalog.Perks) {
     Check(p.Weapon == null || weapons.Any(w => w.Id == p.Weapon), "valid weapon for " + p.Id);
@@ -409,6 +418,20 @@ public static class CoreTests {
    cSnap.PicksRemaining = 2; cSnap.PicksTotal = 2;
    var cSnapOut = DraftProtocol.DecodeSnapshot(DraftProtocol.EncodeSnapshot(cSnap, orderedWeapons), orderedWeapons);
    Check(cSnapOut.PicksRemaining == 2 && cSnapOut.PicksTotal == 2 && cSnapOut.Builds[0].CurseRounds["neg_pogo"] == 5 && cSnapOut.Builds[0].PendingGuaranteedRare, "Protocol v5 preserves multi-pick and curse state");
+
+   // Stress test: when all weapon slots are filled, at most 1 weapon card is offered even with high weapon weight
+   var capEng = new Engine(weapons, Catalog.Perks, 404, 10);
+   var capB = capEng.Add(1, 0);
+   capEng.Choose(capB, new Card(Kind.Weapon, "Dash"));
+   capEng.Choose(capB, new Card(Kind.Weapon, "Bow"));
+   capEng.Choose(capB, new Card(Kind.Weapon, "Rock"));
+   DraftConfig.Settings.Weight3W_Weapon = 95.0;
+   DraftConfig.Settings.Weight3W_Common = 5.0;
+   for (int t = 0; t < 40; t++) {
+    var co = capEng.Offer(capB, false);
+    ValidateOffer(capEng, capB, co, false);
+   }
+   DraftConfig.ResetAllToDefaults();
 
    Console.WriteLine("PASS: " + checks + " assertions, " + Catalog.Perks.Count + " perks verified, " + drafts + " drafts tested (C=" + commonHits + ", R=" + rareHits + ", U=" + uniqueHits + ", W=" + weaponHits + ", Cur=" + curseHits + ")");
    return 0;

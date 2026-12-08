@@ -249,7 +249,6 @@ namespace BoplDraft {
    U("gen_double_jump", "Double Jump", null, "Allows jumping once more in mid-air");
    R("gen_start_clone", "Twin Partner", null, "Start with a clone with random weapons (inherits perks)", 1, 2, 3, "count");
    R("gen_less_slot", "Focused Loadout", null, "-1 weapon slot (right to left), -50% cooldowns per tier", -50, -100, -150, "%");
-   U("gen_scavenger", "Scavenger", null, "Getting a kill immediately resets all weapon cooldowns");
    R("gen_fast_anim", "Swift Hands", null, "Shorter ability animations (does not affect charging)", -25, -50, -100, "%");
    R("gen_dark_pact", "Dark Temptation", null, "Increases chance of a Devil's Bargain appearing each round", 20, 40, 60, "%");
 
@@ -370,7 +369,6 @@ namespace BoplDraft {
    C("time_channel", "Fast Channel", "Time Stop", "Time Stop channeling speed", 50, "%");
    C("time_duration", "Frozen Epoch", "Time Stop", "Time freeze duration", 30, "%");
    R("time_move", "Chrono Drift", "Time Stop", "Move toward cursor while channeling", 20, 40, 60, "%");
-   U("time_rewind", "Temporal Anchor", "Time Stop", "Return to channel start position when Time Stop ends");
    U("time_deflect", "Chrono Parry", "Time Stop", "Deflect up to 1 projectile per usage while channeling");
    U("time_gravity_freeze", "Gravity Freeze", "Time Stop", "Zero gravity & free 360-degree flight during Time Stop");
    R("time_keep_charge", "Stop Motion", "Time Stop", "Stopping channel only reduces timer instead of resetting to 0", 5.0, 3.5, 2.0, "s");
@@ -435,7 +433,7 @@ namespace BoplDraft {
 
    // ==================== 18. INVISIBILITY (7) ====================
    C("invis_cd", "Cloak Cooldown", "Invisibility", "Lower Invisibility cooldown", -20, "%");
-   R("invis_speed", "Phantom Sprint", "Invisibility", "Movement speed while invisible", 20, 40, 60, "%");
+   R("invis_speed", "Phantom Sprint", "Invisibility", "Movement speed while invisible", 40, 80, 120, "%");
    U("invis_no_trail", "Clean Escape", "Invisibility", "No longer leave goop trail while invisible");
    U("invis_proj", "Ghost Arsenal", "Invisibility", "Projectiles & rays shot while invisible are invisible");
    U("invis_invinc", "Ethereal Form", "Invisibility", "Invincible while invisible (CD reduction capped at -80%)", -80, "%", null);
@@ -468,7 +466,6 @@ namespace BoplDraft {
 
    // ==================== 21. PUSH (4) ====================
    C("push_force", "Bulldozer", "Push", "Push force", 30, "%");
-   R("push_slow", "Sticky Push", "Push", "Last pushed block(s) slow other players (1:-30%, 2:-40%, 3:-50%)", -30, -40, -50, "%");
    U("push_shrink", "Crushing Grip", "Push", "Instantly shrinks pushed platform to lowest size");
    U("push_invinc", "Astral Push", "Push", "Invincible while pushing; max use 5s; +100% cooldown", 5, 100, "s", null);
 

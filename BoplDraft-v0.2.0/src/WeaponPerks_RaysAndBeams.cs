@@ -384,11 +384,19 @@ namespace BoplDraft {
    }
   }
 
+  static Fix pendingBlinkFlusterDur;
+  static Fix pendingBlinkDrowsyDur;
+
   // Identity Theft Unique: hitting a player with Blink Gun swaps weapons & perks between shooter and target for 10s
   // AND still blinks / disappears the target as normal!
+  // Snapshot Fluster & Drowsy durations BEFORE StartBuildSwap so Identity Theft + Fluster/Drowsy always work together!
   public static bool BlinkObjectPrefix(ShootQuantum __instance, RaycastInformation __0, Vec2 __1, Vec2 __2, Vec2 __3, ref bool __4, int __5, bool __6) {
+   pendingBlinkFlusterDur = Fix.Zero;
+   pendingBlinkDrowsyDur = Fix.Zero;
    if (!Plugin.Active || __instance == null || __5 <= 0) return true;
    if (__0.layer != LayerMask.NameToLayer("Player") || __0.pp.fixTrans == null) return true;
+   if (PerkRuntime.Has(__5, "blink_silence")) pendingBlinkFlusterDur = PerkRuntime.FixFromDouble(PerkRuntime.Val(__5, "blink_silence"));
+   if (PerkRuntime.Has(__5, "blink_root")) pendingBlinkDrowsyDur = PerkRuntime.FixFromDouble(PerkRuntime.Val(__5, "blink_root"));
    if (!PerkRuntime.Has(__5, "blink_impersonate")) return true;
    var victimGo = __0.pp.fixTrans.gameObject;
    var holder = victimGo != null ? victimGo.GetComponent<IPlayerIdHolder>() : null;
@@ -413,6 +421,11 @@ namespace BoplDraft {
    }
    if (!__3) {
     PerkRuntime.NonPlayerQuantum.Add(qid);
+   } else {
+    if (pendingBlinkFlusterDur > Fix.Zero) PerkRuntime.QuantumFlusterDur[qid] = pendingBlinkFlusterDur;
+    if (pendingBlinkDrowsyDur > Fix.Zero) PerkRuntime.QuantumDrowsyDur[qid] = pendingBlinkDrowsyDur;
+    pendingBlinkFlusterDur = Fix.Zero;
+    pendingBlinkDrowsyDur = Fix.Zero;
    }
   }
 
@@ -455,19 +468,27 @@ namespace BoplDraft {
      var holder = vicGo != null ? vicGo.GetComponent<IPlayerIdHolder>() : null;
      int vicPid = holder != null ? holder.GetPlayerId() : 0;
      if (vicPid > 0 && vicPid != pid) {
-      if (PerkRuntime.Has(pid, "blink_silence")) {
-       Fix dur = PerkRuntime.FixFromDouble(PerkRuntime.Val(pid, "blink_silence"));
+      Fix flusterDur;
+      if (!PerkRuntime.QuantumFlusterDur.TryGetValue(qid, out flusterDur) && PerkRuntime.Has(pid, "blink_silence")) {
+       flusterDur = PerkRuntime.FixFromDouble(PerkRuntime.Val(pid, "blink_silence"));
+      }
+      if (flusterDur > Fix.Zero) {
        Fix cur;
        PerkRuntime.FlusterTimers.TryGetValue(vicPid, out cur);
-       PerkRuntime.FlusterTimers[vicPid] = Fix.Max(cur, dur);
+       PerkRuntime.FlusterTimers[vicPid] = Fix.Max(cur, flusterDur);
       }
-      if (PerkRuntime.Has(pid, "blink_root")) {
-       Fix dur = PerkRuntime.FixFromDouble(PerkRuntime.Val(pid, "blink_root"));
+      Fix drowsyDur;
+      if (!PerkRuntime.QuantumDrowsyDur.TryGetValue(qid, out drowsyDur) && PerkRuntime.Has(pid, "blink_root")) {
+       drowsyDur = PerkRuntime.FixFromDouble(PerkRuntime.Val(pid, "blink_root"));
+      }
+      if (drowsyDur > Fix.Zero) {
        Fix cur;
        PerkRuntime.DrowsyTimers.TryGetValue(vicPid, out cur);
-       PerkRuntime.DrowsyTimers[vicPid] = Fix.Max(cur, dur);
+       PerkRuntime.DrowsyTimers[vicPid] = Fix.Max(cur, drowsyDur);
       }
      }
+     PerkRuntime.QuantumFlusterDur.Remove(qid);
+     PerkRuntime.QuantumDrowsyDur.Remove(qid);
      PerkRuntime.QuantumOwnerById.Remove(qid);
     }
    }

@@ -150,6 +150,9 @@ namespace BoplDraft {
   public static readonly Dictionary<int, int> ArrowLastBounceTick = new Dictionary<int, int>();
   public static readonly HashSet<int> ArrowExploded = new HashSet<int>();
   public static readonly Dictionary<int, Fix> StuckArrowTimers = new Dictionary<int, Fix>();
+  public static readonly Dictionary<int, int> StuckArrowOwners = new Dictionary<int, int>();
+  public static readonly Dictionary<int, Fix> QuantumFlusterDur = new Dictionary<int, Fix>();
+  public static readonly Dictionary<int, Fix> QuantumDrowsyDur = new Dictionary<int, Fix>();
   public static readonly Dictionary<int, int> IgnoredBlackHoleByBody = new Dictionary<int, int>();
   public static readonly Dictionary<int, int> PlatformOwnerByRR = new Dictionary<int, int>();
   public static readonly Dictionary<int, List<int>> PushSlowedPlatformsByPlayer = new Dictionary<int, List<int>>();
@@ -386,6 +389,9 @@ namespace BoplDraft {
    ArrowLastBounceTick.Clear();
    ArrowExploded.Clear();
    StuckArrowTimers.Clear();
+   StuckArrowOwners.Clear();
+   QuantumFlusterDur.Clear();
+   QuantumDrowsyDur.Clear();
    IgnoredBlackHoleByBody.Clear();
    PlatformOwnerByRR.Clear();
    PushSlowedPlatformsByPlayer.Clear();
@@ -1191,23 +1197,74 @@ namespace BoplDraft {
    }
   }
 
+  static readonly FieldInfo SlimeAbListF = AccessTools.Field(typeof(SlimeController), "abilities");
+
+  public static void DestroyDecoySlime(SlimeController decoy, bool spawnSmoke) {
+   if (decoy == null) return;
+   int did = decoy.GetInstanceID();
+   int ownerId = decoy.playerNumber;
+   Vec2 pos = !decoy.IsDestroyed ? decoy.GetPos() : Vec2.zero;
+   ActiveDecoySlimes.Remove(did);
+   for (int i = Decoys.Count - 1; i >= 0; i--) {
+    if (Decoys[i].Slime == decoy || (Decoys[i].Slime != null && Decoys[i].Slime.GetInstanceID() == did)) {
+     Decoys.RemoveAt(i);
+    }
+   }
+   if (!decoy.IsDestroyed) {
+    var abs = SlimeAbListF != null ? SlimeAbListF.GetValue(decoy) as List<AbilityMonoBehaviour> : null;
+    if (abs != null) {
+     for (int a = 0; a < abs.Count; a++) {
+      if (abs[a] != null && !abs[a].IsDestroyed) Updater.DestroyFix(abs[a].gameObject);
+     }
+     abs.Clear();
+    }
+    Updater.DestroyFix(decoy.gameObject);
+    if (spawnSmoke && ownerId > 0) SpawnSmokeCloud(pos, (Fix)0.8, ownerId);
+   }
+  }
+
   static void TickStuckArrows(Fix dt) {
    if (GameTime.IsTimeStopped() || StuckArrowTimers.Count == 0) return;
+   var arrows = UObj.FindObjectsOfType<Arrow>();
+   var cols = UObj.FindObjectsOfType<PlayerCollision>();
    var keys = StuckArrowTimers.Keys.ToList();
    for (int i = 0; i < keys.Count; i++) {
     int id = keys[i];
+    Arrow arr = null;
+    for (int j = 0; j < arrows.Length; j++) {
+     if (arrows[j] != null && !arrows[j].IsDestroyed && arrows[j].GetInstanceID() == id) { arr = arrows[j]; break; }
+    }
+    if (arr == null || !arr.gameObject.activeInHierarchy) {
+     StuckArrowTimers.Remove(id);
+     StuckArrowOwners.Remove(id);
+     continue;
+    }
     Fix rem = StuckArrowTimers[id] - dt;
     if (rem <= Fix.Zero) {
      StuckArrowTimers.Remove(id);
-     var arrows = UObj.FindObjectsOfType<Arrow>();
-     for (int j = 0; j < arrows.Length; j++) {
-      if (arrows[j] != null && !arrows[j].IsDestroyed && arrows[j].GetInstanceID() == id) {
-       Updater.DestroyFix(arrows[j].gameObject);
-       break;
-      }
+     StuckArrowOwners.Remove(id);
+     Updater.DestroyFix(arr.gameObject);
+     continue;
+    }
+    StuckArrowTimers[id] = rem;
+
+    // Lethal Thorns Unique: vanilla Arrow.OnCollide destroys Arrow.hitbox on landing, so perform deterministic lethal contact check here!
+    int ownerId;
+    if (!StuckArrowOwners.TryGetValue(id, out ownerId)) ownerId = Constants.ENVIRONMENTAL_PLAYER_ID;
+    var ft = arr.GetComponent<FixTransform>();
+    Vec2 aPos = ft != null ? ft.position : new Vec2(FixFromDouble(arr.transform.position.x), FixFromDouble(arr.transform.position.y));
+    Vec2 aTip = ft != null ? (aPos + ft.up * ((Fix)0.75 * ft.Scale)) : aPos;
+    Fix killRad = (Fix)1.15 * (ft != null ? Fix.Max(Fix.One, ft.Scale) : Fix.One);
+    Fix killRadSq = killRad * killRad;
+    for (int c = 0; c < cols.Length; c++) {
+     var col = cols[c];
+     if (col == null || col.IsDestroyed || !col.gameObject.activeInHierarchy || col.IsInvulnerable) continue;
+     var pb = PlayerColBodyField != null ? PlayerColBodyField.GetValue(col) as PlayerBody : null;
+     var cFt = col.GetComponent<FixTransform>();
+     Vec2 pPos = pb != null ? pb.position : (cFt != null ? cFt.position : Vec2.zero);
+     if (Vec2.SqrMagnitude(pPos - aPos) <= killRadSq || Vec2.SqrMagnitude(pPos - aTip) <= killRadSq) {
+      col.killPlayer(ownerId, true, false, CauseOfDeath.Other);
      }
-    } else {
-     StuckArrowTimers[id] = rem;
     }
    }
   }
@@ -1342,13 +1399,7 @@ namespace BoplDraft {
     }
     d.TimeLeft -= dt;
     if (d.TimeLeft <= Fix.Zero) {
-     Vec2 pos = d.Slime.GetPos();
-     ActiveDecoySlimes.Remove(d.Slime.GetInstanceID());
-     var p = PlayerHandler.Get() != null ? PlayerHandler.Get().GetPlayer(d.OwnerId) : null;
-     if (p != null && p.playersAndClonesStillAlive > 1) p.playersAndClonesStillAlive--;
-     Updater.DestroyFix(d.Slime.gameObject);
-     SpawnSmokeCloud(pos, (Fix)0.8, d.OwnerId);
-     Decoys.RemoveAt(i);
+     DestroyDecoySlime(d.Slime, true);
     }
    }
   }

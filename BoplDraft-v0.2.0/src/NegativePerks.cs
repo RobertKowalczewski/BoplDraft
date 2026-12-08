@@ -91,10 +91,14 @@ namespace BoplDraft {
 
   // Client-only visual curse state
   static Sprite browsSprite, eyesSprite, hornsSprite, puffSprite, fakeShotSprite;
-  static Texture2D whiteTex, dotTex, bombTex, flashlightTex;
-  static Color32[] flashlightPixels;
+  static Texture2D whiteTex, dotTex, bombTex, flashlightTex, echoMaskTex;
+  static Color32[] flashlightPixels, echoMaskPixels;
   static int flashlightLastFrame = -1;
+  static int echoMaskLastFrame = -1;
   static readonly List<SonarBlip> SonarBlips = new List<SonarBlip>();
+  static readonly List<RaycastInformation> EchoRayHits = new List<RaycastInformation>(16);
+  static readonly Dictionary<int, Vec2> LastKnownPlayerPos = new Dictionary<int, Vec2>();
+  static readonly List<Vector3> EchoRevealCircles = new List<Vector3>(32); // x=u*aspect, y=v, z=radius
   static float sonarAngleOffset;
   static float lastSonarScanTime;
   static PhantomCloneState phantom;
@@ -103,6 +107,8 @@ namespace BoplDraft {
 
   const int MaskW = 160;
   const int MaskH = 90;
+  const int EchoMaskW = 200;
+  const int EchoMaskH = 112;
 
   public static void InstallPatches(Harmony h) {
    h.Patch(AccessTools.Method(typeof(PlayerPhysics), "Move"), new HarmonyMethod(typeof(NegativePerks), "ButterMovePrefix"), null);
@@ -124,6 +130,7 @@ namespace BoplDraft {
    FuseDefusedShownUntil.Clear();
    Alerts.Clear();
    SonarBlips.Clear();
+   LastKnownPlayerPos.Clear();
    CleanupCosmetics();
    CleanupPhantom();
   }
@@ -618,8 +625,59 @@ namespace BoplDraft {
   }
 
   // ==================== CLIENT-SIDE UPDATE (PHANTOM CLONE AI) ====================
-  static Player GetLocalCursedPlayer(string curseId, out SlimeController outSlime) {
+  // Resolves a player's current world position even when SlimeController is deactivated inside Rock, Bow, Roll, Dash, Meteor, Beam, etc.!
+  static bool TryGetActivePlayerWorldPos(int pid, out Vec2 worldPos, out SlimeController activeSlime) {
+   activeSlime = null;
+   worldPos = Vec2.zero;
+   var slimes = UObj.FindObjectsOfType<SlimeController>();
+   for (int i = 0; i < slimes.Length; i++) {
+    var sc = slimes[i];
+    if (sc != null && !sc.IsDestroyed && sc.gameObject.activeInHierarchy && sc.playerNumber == pid && !PerkRuntime.ActiveDecoySlimes.Contains(sc.GetInstanceID())) {
+     activeSlime = sc;
+     if (sc.body != null) {
+      worldPos = sc.body.position;
+      LastKnownPlayerPos[pid] = worldPos;
+      return true;
+     }
+    }
+   }
+   // Player is inside an active Ability transform (Rock/BounceBall, BowTransform, Dash, Roll, Meteor, Beam, Platform, CastSpell, Drill, Throw, SparkShot...)
+   var abilities = UObj.FindObjectsOfType<AbilityMonoBehaviour>();
+   for (int i = 0; i < abilities.Length; i++) {
+    var ab = abilities[i];
+    if (ab == null || ab.IsDestroyed || !ab.gameObject.activeInHierarchy) continue;
+    var holder = ab.GetComponent<IPlayerIdHolder>();
+    if (holder == null || holder.GetPlayerId() != pid) continue;
+    var pb = ab.GetComponent<PlayerBody>();
+    if (pb != null) {
+     worldPos = pb.position;
+     LastKnownPlayerPos[pid] = worldPos;
+     return true;
+    }
+    var bb = ab.GetComponent<BoplBody>();
+    if (bb != null) {
+     worldPos = bb.position;
+     LastKnownPlayerPos[pid] = worldPos;
+     return true;
+    }
+    var ft = ab.GetComponent<FixTransform>();
+    if (ft != null) {
+     worldPos = ft.position;
+     LastKnownPlayerPos[pid] = worldPos;
+     return true;
+    }
+    Vector3 tp = ab.transform.position;
+    worldPos = new Vec2(PerkRuntime.FixFromDouble(tp.x), PerkRuntime.FixFromDouble(tp.y));
+    LastKnownPlayerPos[pid] = worldPos;
+    return true;
+   }
+   if (LastKnownPlayerPos.TryGetValue(pid, out worldPos)) return true;
+   return false;
+  }
+
+  static Player GetLocalCursedPlayer(string curseId, out SlimeController outSlime, out Vec2 outWorldPos) {
    outSlime = null;
+   outWorldPos = Vec2.zero;
    if (!Plugin.Active || Plugin.Match == null || Plugin.State != DraftPhase.Fighting) return null;
    var ph = PlayerHandler.Get();
    if (ph == null) return null;
@@ -637,15 +695,7 @@ namespace BoplDraft {
     localP = players[0];
    }
    if (localP == null || !localP.IsAlive || !PerkRuntime.Has(localP.Id, curseId)) return null;
-
-   var slimes = UObj.FindObjectsOfType<SlimeController>();
-   for (int i = 0; i < slimes.Length; i++) {
-    var sc = slimes[i];
-    if (sc != null && !sc.IsDestroyed && sc.gameObject.activeInHierarchy && sc.playerNumber == localP.Id && !PerkRuntime.ActiveDecoySlimes.Contains(sc.GetInstanceID())) {
-     outSlime = sc;
-     break;
-    }
-   }
+   if (!TryGetActivePlayerWorldPos(localP.Id, out outWorldPos, out outSlime)) return null;
    return localP;
   }
 
@@ -655,8 +705,9 @@ namespace BoplDraft {
     return;
    }
    SlimeController cursedSlime;
-   var localP = GetLocalCursedPlayer("neg_phantom_clone", out cursedSlime);
-   if (localP == null || cursedSlime == null) {
+   Vec2 cursedPos;
+   var localP = GetLocalCursedPlayer("neg_phantom_clone", out cursedSlime, out cursedPos);
+   if (localP == null) {
     if (phantom != null && !phantom.KilledThisRound) CleanupPhantom();
     return;
    }
@@ -939,6 +990,11 @@ namespace BoplDraft {
    flashlightTex.filterMode = FilterMode.Bilinear;
    flashlightPixels = new Color32[MaskW * MaskH];
 
+   echoMaskTex = new Texture2D(EchoMaskW, EchoMaskH, TextureFormat.RGBA32, false);
+   echoMaskTex.wrapMode = TextureWrapMode.Clamp;
+   echoMaskTex.filterMode = FilterMode.Bilinear;
+   echoMaskPixels = new Color32[EchoMaskW * EchoMaskH];
+
    hudStyleBold = new GUIStyle(GUI.skin.label);
    hudStyleBold.fontStyle = FontStyle.Bold;
    hudStyleBold.alignment = TextAnchor.MiddleCenter;
@@ -958,15 +1014,18 @@ namespace BoplDraft {
    EnsureHudTextures();
 
    // 1. Client-sided Vision Curses (Echolocation takes priority over Tunnel Vision if both active)
+   // Uses TryGetActivePlayerWorldPos so vision curses NEVER turn off during Rock, Bow, Dash, Roll, Meteor, or charging!
    SlimeController echoSlime;
-   var echoPlayer = GetLocalCursedPlayer("neg_echolocation", out echoSlime);
-   if (echoPlayer != null && echoSlime != null && echoSlime.body != null) {
-    RenderEcholocation(cam, echoPlayer, echoSlime);
+   Vec2 echoPos;
+   var echoPlayer = GetLocalCursedPlayer("neg_echolocation", out echoSlime, out echoPos);
+   if (echoPlayer != null) {
+    RenderEcholocation(cam, echoPlayer, echoPos);
    } else {
     SlimeController flashSlime;
-    var flashPlayer = GetLocalCursedPlayer("neg_flashlight", out flashSlime);
-    if (flashPlayer != null && flashSlime != null && flashSlime.body != null) {
-     RenderTunnelVision(cam, flashPlayer, flashSlime);
+    Vec2 flashPos;
+    var flashPlayer = GetLocalCursedPlayer("neg_flashlight", out flashSlime, out flashPos);
+    if (flashPlayer != null) {
+     RenderTunnelVision(cam, flashPlayer, flashPos);
     }
    }
 
@@ -974,17 +1033,58 @@ namespace BoplDraft {
    RenderSharedCurseHuds(cam);
   }
 
-  static void RenderEcholocation(Camera cam, Player player, SlimeController slime) {
+  static void AddRevealWorldPoint(Camera cam, float aspect, Vector3 worldPos, float radiusNorm) {
+   Vector3 sp = cam.WorldToScreenPoint(worldPos);
+   if (sp.z < 0f) return;
+   float u = sp.x / Mathf.Max(1f, Screen.width);
+   float v = sp.y / Mathf.Max(1f, Screen.height);
+   if (u < -0.25f || u > 1.25f || v < -0.25f || v > 1.25f) return;
+   EchoRevealCircles.Add(new Vector3(u * aspect, v, radiusNorm));
+  }
+
+  static void CollectOwnVisibleZonesForEcholocation(Camera cam, Player player, Vec2 origin, float aspect) {
+   EchoRevealCircles.Clear();
+   int pid = player.Id;
+   float selfScale = Mathf.Clamp((float)player.Scale, 0.7f, 2.4f);
+   // Own character + active ability transform clearly visible!
+   AddRevealWorldPoint(cam, aspect, new Vector3((float)origin.x, (float)origin.y, 0f), 0.088f * selfScale);
+
+   // Own active abilities / projectiles / deployed objects clearly visible!
+   var dp = DetPhysics.Get();
+   if (dp != null && dp.circles != null) {
+    int len = dp.circles.Length;
+    for (int i = 0; i < len && EchoRevealCircles.Count < 28; i++) {
+     var pp = dp.circles.physicsParents[i];
+     if (pp.fixTrans == null || pp.fixTrans.IsDestroyed) continue;
+     var go = pp.fixTrans.gameObject;
+     if (go == null || !go.activeInHierarchy) continue;
+     var holder = go.GetComponent<IPlayerIdHolder>();
+     if (holder == null || holder.GetPlayerId() != pid) continue;
+     if (go.GetComponent<SlimeController>() != null) continue;
+     float r = go.GetComponent<BlackHole>() != null || go.GetComponent<Explosion>() != null ? 0.095f : 0.055f;
+     AddRevealWorldPoint(cam, aspect, new Vector3((float)pp.fixTrans.position.x, (float)pp.fixTrans.position.y, 0f), r);
+    }
+   }
+   var spikes = UObj.FindObjectsOfType<SpikeAttack>();
+   for (int i = 0; i < spikes.Length && EchoRevealCircles.Count < 32; i++) {
+    var sp = spikes[i];
+    int owner;
+    if (sp != null && !sp.IsDestroyed && sp.gameObject.activeInHierarchy && PerkRuntime.SpikeOwnerById.TryGetValue(sp.GetInstanceID(), out owner) && owner == pid) {
+     AddRevealWorldPoint(cam, aspect, sp.transform.position, 0.068f);
+    }
+   }
+  }
+
+  static void RenderEcholocation(Camera cam, Player player, Vec2 origin) {
    float now = Time.realtimeSinceStartup;
-   Vec2 origin = slime.body.position;
    var dp = DetPhysics.Get();
 
-   // Cast 120 radial rays (~every 30Hz) to capture crisp sonar intersection points!
-   if (dp != null && now - lastSonarScanTime >= 0.032f) {
+   // Cast 180 full 360-degree radial rays starting from player center (skipping ONLY own collider!) so terrain underneath & distant objects are ALWAYS crystal clear!
+   if (dp != null && now - lastSonarScanTime >= 0.028f) {
     lastSonarScanTime = now;
-    sonarAngleOffset += 0.017f;
-    const int rayCount = 120;
-    Fix maxDist = (Fix)65L;
+    sonarAngleOffset += 0.014f;
+    const int rayCount = 180;
+    Fix maxDist = (Fix)130L;
     int allMask = ~0;
     float waterY = SceneBounds.WaterHeight > (Fix)(-200L) ? (float)SceneBounds.WaterHeight : -13f;
 
@@ -992,126 +1092,171 @@ namespace BoplDraft {
      float ang = sonarAngleOffset + (i * Mathf.PI * 2f) / rayCount;
      float cx = Mathf.Cos(ang), sy = Mathf.Sin(ang);
      Vec2 dir = new Vec2(PerkRuntime.FixFromDouble(cx), PerkRuntime.FixFromDouble(sy));
-     // Offset origin slightly outside player's own collider so rays don't self-hit immediately
-     Vec2 rayStart = origin + dir * (Fix)1.35;
-     RaycastInformation hit = dp.RaycastToClosest(rayStart, dir, maxDist, allMask);
-     bool hasHit = hit.pp.fixTrans != null && !hit.pp.fixTrans.IsDestroyed && hit.nearDist > Fix.Zero && hit.nearDist < maxDist;
 
-     // Also intersect horizontal water surface so you can see the water line!
-     float waterT = float.MaxValue;
-     if (sy < -0.02f && (float)rayStart.y > waterY) {
-      waterT = (waterY - (float)rayStart.y) / sy;
-      if (waterT <= 0f || waterT > 65f) waterT = float.MaxValue;
+     EchoRayHits.Clear();
+     dp.RaycastAll(origin, dir, maxDist, allMask, EchoRayHits, 12);
+
+     bool hasHit = false;
+     RaycastInformation bestHit = default(RaycastInformation);
+     Fix bestDist = maxDist;
+     for (int h = 0; h < EchoRayHits.Count; h++) {
+      var rh = EchoRayHits[h];
+      if (rh.pp.fixTrans == null || rh.pp.fixTrans.IsDestroyed) continue;
+      if (rh.nearDist <= (Fix)0.02 || rh.nearDist >= bestDist) continue;
+      var go = rh.pp.fixTrans.gameObject;
+      if (go != null) {
+       // Skip own character / own active ability collider so rays exit cleanly in all 360 degrees!
+       var holder = go.GetComponent<IPlayerIdHolder>();
+       if (holder != null && holder.GetPlayerId() == player.Id &&
+           (go.GetComponent<SlimeController>() != null || go.GetComponent<PlayerCollision>() != null || go.GetComponent<AbilityMonoBehaviour>() != null)) {
+        continue;
+       }
+      }
+      bestDist = rh.nearDist;
+      bestHit = rh;
+      hasHit = true;
      }
 
-     float hitT = hasHit ? (float)hit.nearDist : float.MaxValue;
+     // Intersect horizontal water surface so you see the water line in 360 degrees
+     float waterT = float.MaxValue;
+     if (sy < -0.015f && (float)origin.y > waterY) {
+      waterT = (waterY - (float)origin.y) / sy;
+      if (waterT <= 0f || waterT > 130f) waterT = float.MaxValue;
+     }
 
-     // Also ray-check client-side Phantom Clone if both curses are active!
+     float hitT = hasHit ? (float)bestDist : float.MaxValue;
+
+     // Also ray-check client-side Phantom Clone if active!
      if (phantom != null && phantom.Alive) {
-      Vector2 toPh = phantom.Pos - new Vector2((float)rayStart.x, (float)rayStart.y);
+      Vector2 toPh = phantom.Pos - new Vector2((float)origin.x, (float)origin.y);
       float proj = toPh.x * cx + toPh.y * sy;
-      if (proj > 0f && proj < hitT && proj < waterT) {
+      if (proj > 0.4f && proj < hitT && proj < waterT) {
        float perpSq = toPh.sqrMagnitude - proj * proj;
-       if (perpSq < 0.85f * 0.85f) {
+       if (perpSq < 0.9f * 0.9f) {
         SonarBlips.Add(new SonarBlip {
-         WorldPos = new Vector2((float)rayStart.x + cx * proj, (float)rayStart.y + sy * proj),
-         Color = new Color32(255, 62, 108, 255),
+         WorldPos = new Vector2((float)origin.x + cx * proj, (float)origin.y + sy * proj),
+         Color = new Color32(255, 68, 118, 255),
          BornAt = now,
-         Size = 8f
+         Size = 11f
         });
         continue;
        }
       }
      }
 
-     if (waterT < hitT && waterT < 64f) {
+     if (waterT < hitT && waterT < 128f) {
       SonarBlips.Add(new SonarBlip {
-       WorldPos = new Vector2((float)rayStart.x + cx * waterT, waterY),
-       Color = new Color32(68, 152, 255, 255),
+       WorldPos = new Vector2((float)origin.x + cx * waterT, waterY),
+       Color = new Color32(84, 174, 255, 255),
        BornAt = now,
-       Size = 6f
+       Size = 8.5f
       });
      } else if (hasHit) {
-      Color blipCol = new Color32(58, 240, 255, 255); // terrain = bright cyan
-      float sz = 6.5f;
-      var go = hit.pp.fixTrans.gameObject;
+      // Scale dot size slightly UP with distance so far terrain, enemies, and projectiles remain super crisp & easy to read!
+      float distBoost = Mathf.Lerp(0f, 3.5f, Mathf.Clamp01(hitT / 38f));
+      Color blipCol = new Color32(88, 248, 255, 255); // terrain = vivid cyan
+      float sz = 8.0f + distBoost;
+      var go = bestHit.pp.fixTrans.gameObject;
       if (go != null) {
        if (go.GetComponent<SlimeController>() != null || go.GetComponent<PlayerCollision>() != null) {
-        blipCol = new Color32(255, 62, 108, 255); // enemy player = crimson
-        sz = 9f;
+        blipCol = new Color32(255, 68, 118, 255); // enemy player = vivid crimson
+        sz = 11.0f + distBoost;
        } else if (go.GetComponent<Projectile>() != null || go.GetComponent<GrenadeExplode>() != null ||
         go.GetComponent<Arrow>() != null || go.GetComponent<Mine>() != null || go.GetComponent<Missile>() != null ||
         go.GetComponent<BlackHole>() != null || go.GetComponent<SpikeAttack>() != null) {
-        blipCol = new Color32(255, 218, 76, 255); // projectiles & hazards = gold
-        sz = 8f;
+        blipCol = new Color32(255, 224, 84, 255); // projectiles & hazards = vivid gold
+        sz = 10.0f + distBoost;
        }
       }
       SonarBlips.Add(new SonarBlip {
-       WorldPos = new Vector2((float)hit.nearPos.x, (float)hit.nearPos.y),
+       WorldPos = new Vector2((float)bestHit.nearPos.x, (float)bestHit.nearPos.y),
        Color = blipCol,
        BornAt = now,
        Size = sz
       });
      }
     }
-    // Prune expired blips (0.36s persistence for smooth echolocation echo!)
     for (int i = SonarBlips.Count - 1; i >= 0; i--) {
-     if (now - SonarBlips[i].BornAt > 0.36f) SonarBlips.RemoveAt(i);
+     if (now - SonarBlips[i].BornAt > 0.46f) SonarBlips.RemoveAt(i);
     }
-    if (SonarBlips.Count > 1400) SonarBlips.RemoveRange(0, SonarBlips.Count - 1400);
+    if (SonarBlips.Count > 2400) SonarBlips.RemoveRange(0, SonarBlips.Count - 2400);
    }
 
-   // Pitch-black void covering the arena
-   var old = GUI.color;
-   GUI.color = new Color(0.01f, 0.015f, 0.03f, 0.992f);
-   GUI.DrawTexture(new Rect(0, 0, Screen.width, Screen.height), whiteTex);
+   // Build dynamic pitch-black mask with clear cutouts over yourself & your own abilities so you see them normally!
+   float aspect = (float)Screen.width / Mathf.Max(1f, Screen.height);
+   if (echoMaskLastFrame != Time.frameCount) {
+    echoMaskLastFrame = Time.frameCount;
+    CollectOwnVisibleZonesForEcholocation(cam, player, origin, aspect);
+    int cCount = EchoRevealCircles.Count;
+    for (int y = 0; y < EchoMaskH; y++) {
+     float v = (y + 0.5f) / EchoMaskH;
+     int row = y * EchoMaskW;
+     for (int x = 0; x < EchoMaskW; x++) {
+      float ux = ((x + 0.5f) / EchoMaskW) * aspect;
+      float vis = 0f;
+      for (int c = 0; c < cCount; c++) {
+       Vector3 rc = EchoRevealCircles[c];
+       float dx = ux - rc.x;
+       float dy = v - rc.y;
+       float r = rc.z;
+       float d2 = dx * dx + dy * dy;
+       if (d2 < r * r) {
+        float dist = Mathf.Sqrt(d2);
+        float cv = Mathf.Clamp01((r - dist) / (r * 0.35f));
+        if (cv > vis) { vis = cv; if (vis >= 0.999f) break; }
+       }
+      }
+      byte alpha = (byte)Mathf.Clamp((int)((1f - vis) * 255f), 0, 255);
+      echoMaskPixels[row + x] = new Color32(0, 0, 0, alpha);
+     }
+    }
+    echoMaskTex.SetPixels32(echoMaskPixels);
+    echoMaskTex.Apply(false, false);
+   }
 
-   // Draw subtle expanding sonar ring around player
+   var old = GUI.color;
+   GUI.color = Color.white;
+   GUI.DrawTexture(new Rect(0, 0, Screen.width, Screen.height), echoMaskTex);
+
+   // Subtle expanding sonar pulse ring around player
    Vector3 pSp = cam.WorldToScreenPoint(new Vector3((float)origin.x, (float)origin.y, 0f));
    float pGuiX = pSp.x;
    float pGuiY = Screen.height - pSp.y;
    float pulseT = (now * 0.85f) % 1f;
-   float pulseR = Mathf.Lerp(18f, Screen.height * 0.45f, pulseT);
-   GUI.color = new Color(0.32f, 0.88f, 1f, (1f - pulseT) * 0.14f);
+   float pulseR = Mathf.Lerp(24f, Screen.height * 0.52f, pulseT);
+   GUI.color = new Color(0.32f, 0.88f, 1f, (1f - pulseT) * 0.11f);
    GUI.DrawTexture(new Rect(pGuiX - pulseR, pGuiY - pulseR, pulseR * 2f, pulseR * 2f), dotTex);
 
-   // Draw glowing player self-marker & tiny aim pip
-   GUI.color = new Color(0.80f, 0.42f, 1f, 0.85f);
-   GUI.DrawTexture(new Rect(pGuiX - 10f, pGuiY - 10f, 20f, 20f), dotTex);
-   Vec2 aim = player.AimVector();
-   if (Vec2.SqrMagnitude(aim) > (Fix)0.01) {
-    Vec2 an = Vec2.NormalizedSafe(aim);
-    GUI.color = new Color(1f, 1f, 1f, 0.75f);
-    GUI.DrawTexture(new Rect(pGuiX + (float)an.x * 26f - 3f, pGuiY - (float)an.y * 26f - 3f, 6f, 6f), dotTex);
-   }
-
-   // Draw all sonar intersection blips
+   // Draw all 360-degree sonar intersection blips brightly (outer glow + crisp white-hot core for distant readability)
    for (int i = 0; i < SonarBlips.Count; i++) {
     var bl = SonarBlips[i];
-    float age = (now - bl.BornAt) / 0.36f;
+    float age = (now - bl.BornAt) / 0.46f;
     if (age >= 1f) continue;
     Vector3 sp = cam.WorldToScreenPoint(new Vector3(bl.WorldPos.x, bl.WorldPos.y, 0f));
     if (sp.z < 0f) continue;
     float gx = sp.x;
     float gy = Screen.height - sp.y;
-    if (gx < -16f || gx > Screen.width + 16f || gy < -16f || gy > Screen.height + 16f) continue;
-    float alpha = (1f - age) * (1f - age * 0.35f);
+    if (gx < -20f || gx > Screen.width + 20f || gy < -20f || gy > Screen.height + 20f) continue;
+    float alpha = Mathf.Clamp01(1.15f - age * 1.15f);
     Color c = bl.Color;
     c.a = alpha;
     GUI.color = c;
-    float s = bl.Size * (1f - age * 0.25f);
+    float s = bl.Size * (1f - age * 0.18f);
     GUI.DrawTexture(new Rect(gx - s * 0.5f, gy - s * 0.5f, s, s), dotTex);
+    if (age < 0.35f) {
+     GUI.color = new Color(1f, 1f, 1f, alpha * 0.72f);
+     float cs = s * 0.44f;
+     GUI.DrawTexture(new Rect(gx - cs * 0.5f, gy - cs * 0.5f, cs, cs), dotTex);
+    }
    }
    GUI.color = old;
   }
 
-  static void RenderTunnelVision(Camera cam, Player player, SlimeController slime) {
-   Vec2 origin = slime.body.position;
+  static void RenderTunnelVision(Camera cam, Player player, Vec2 origin) {
    Vector3 pSp = cam.WorldToScreenPoint(new Vector3((float)origin.x, (float)origin.y, 0f));
    float px = pSp.x / Mathf.Max(1f, Screen.width);
-   float py = pSp.y / Mathf.Max(1f, Screen.height); // Texture2D y=0 is bottom (matches WorldToScreenPoint!)
+   float py = pSp.y / Mathf.Max(1f, Screen.height);
 
-   // Aim toward cursor on mouse, or AimVector on gamepad
    Vector2 aimDir = Vector2.right;
    if (Mouse.current != null && player.UsesKeyboardAndMouse) {
     Vector2 mp = Mouse.current.position.ReadValue();
@@ -1131,7 +1276,7 @@ namespace BoplDraft {
     float cosInner = Mathf.Cos(26f * Mathf.Deg2Rad);
     float cosOuter = Mathf.Cos(37f * Mathf.Deg2Rad);
     float invConeSpan = 1f / Mathf.Max(0.001f, cosInner - cosOuter);
-    float maxBeamDist = 0.78f;
+    float maxBeamDist = 0.80f;
 
     for (int y = 0; y < MaskH; y++) {
      float v = (y + 0.5f) / MaskH;
@@ -1141,7 +1286,6 @@ namespace BoplDraft {
       float u = (x + 0.5f) / MaskW;
       float dx = (u - px) * aspect;
       float dist = Mathf.Sqrt(dx * dx + dy * dy);
-      // Personal tight halo so you can always see your own Bopl & immediate footing
       float haloVis = Mathf.Clamp01((0.105f - dist) / 0.048f);
       float coneVis = 0f;
       if (dist > 0.001f && dist < maxBeamDist) {
@@ -1153,8 +1297,9 @@ namespace BoplDraft {
        }
       }
       float vis = Mathf.Max(haloVis, coneVis);
-      byte alpha = (byte)Mathf.Clamp((int)((1f - vis) * 248f), 0, 248);
-      flashlightPixels[row + x] = new Color32(4, 4, 10, alpha);
+      // 100% opaque pitch black (alpha 255) outside the cone!
+      byte alpha = (byte)Mathf.Clamp((int)((1f - vis) * 255f), 0, 255);
+      flashlightPixels[row + x] = new Color32(0, 0, 0, alpha);
      }
     }
     flashlightTex.SetPixels32(flashlightPixels);

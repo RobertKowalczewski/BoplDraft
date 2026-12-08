@@ -384,12 +384,19 @@ namespace BoplDraft {
     }
    }
 
+   // When all weapon slots are already filled, offer at most 1 weapon card per perk choice
+   bool allSlotsFilled = b.MaxWeaponSlots > 0 && b.Weapons.Count >= b.MaxWeaponSlots;
+   int weaponsOffered = 0;
+
    for (int slot = startSlot; slot < targetCount; slot++) {
-    if (!PickWeightedSlot(result, b, excluded, usedExclGroups, wCommon, wRare, wUnique, wWeapon)) {
-     if (!PickWeightedSlot(result, b, any, usedExclGroups, wCommon, wRare, wUnique, wWeapon)) {
+    double slotWepWeight = (allSlotsFilled && weaponsOffered >= 1) ? 0.0 : wWeapon;
+    int beforeCount = result.Count;
+    if (!PickWeightedSlot(result, b, excluded, usedExclGroups, wCommon, wRare, wUnique, slotWepWeight)) {
+     if (!PickWeightedSlot(result, b, any, usedExclGroups, wCommon, wRare, wUnique, slotWepWeight)) {
       break;
      }
     }
+    if (result.Count > beforeCount && result[result.Count - 1].Kind == Kind.Weapon) weaponsOffered++;
    }
 
    Shuffle(result);
