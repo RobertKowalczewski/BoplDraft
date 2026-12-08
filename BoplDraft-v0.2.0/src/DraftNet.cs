@@ -627,6 +627,10 @@ namespace BoplDraft {
     Plugin.Replacement = c;
     return;
    }
+   if (c.Kind == Kind.Perk && String.Equals(c.Id, "neg_echolocation", StringComparison.OrdinalIgnoreCase) && Plugin.Turn.Weapons.Count > 0) {
+    Plugin.Replacement = c;
+    return;
+   }
    SendOrExecuteAction(DraftActionKind.PickCard, cardIndex, -1);
   }
 

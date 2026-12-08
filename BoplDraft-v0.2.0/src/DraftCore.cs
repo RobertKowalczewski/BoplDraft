@@ -44,7 +44,9 @@ namespace BoplDraft {
  public sealed class Card {
   public Kind Kind;
   public string Id;
-  public Card(Kind kind, string id) { Kind = kind; Id = id; }
+  // Optional targeted weapon (or "General") shown on Devil's Bargain cards with targeted Rare/Unique rewards
+  public string RewardTarget;
+  public Card(Kind kind, string id, string rewardTarget = null) { Kind = kind; Id = id; RewardTarget = rewardTarget ?? ""; }
   public string Key { get { return Kind + ":" + Id; } }
  }
 
@@ -63,10 +65,13 @@ namespace BoplDraft {
   public int WeaponsPicked;
   public List<string> Weapons = new List<string>();
   public Dictionary<string, int> Levels = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-  // Active Devil's Bargain remaining round counts (each starts at 6 and disappears at 0)
+  // Active Devil's Bargain remaining round counts (each starts at 6 + Soul Debt bonus and disappears at 0)
   public Dictionary<string, int> CurseRounds = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-  // One-time reward from Pogo Bopl: guarantees 1 Rare/Unique card on next draft
-  public bool PendingGuaranteedRare;
+  // One-time guaranteed Rare/Unique targets for next draft ("" = any, "General" = General perk, or weapon name)
+  public List<string> PendingGuaranteedTargets = new List<string>();
+  public bool PendingGuaranteedRare { get { return PendingGuaranteedTargets.Count > 0; } }
+  // True when Soul Debt was picked while Dark Temptation was already max tier (grants +1 offer slot & no weapons in draft)
+  public bool SoulDebtUsedFallback;
   // Most-recently picked/upgraded perk IDs first (index 0 = newest)
   public List<string> PerkOrder = new List<string>();
 
@@ -86,12 +91,25 @@ namespace BoplDraft {
    return Level(id) > 0 ? Math.Max(1, DraftConfig.Settings.DevilsBargainDuration) : 0;
   }
 
+  public int CurseDurationBonus() {
+   return Level("neg_curse_extend") > 0 ? 2 : 0;
+  }
+
+  public bool SuppressWeaponsInDraft() {
+   if (Level("neg_pogo") > 0) return true;
+   if (Level("neg_ticking_fuse") > 0) return true;
+   if (Level("neg_curse_extend") > 0 && SoulDebtUsedFallback) return true;
+   return false;
+  }
+
   public int ExtraOfferSlots() {
    int n = 0;
    foreach (var kv in Levels) {
     if (kv.Value <= 0) continue;
     var p = Catalog.Perk(kv.Key);
-    if (p != null && p.IsNegative && p.CurseReward == CurseRewardKind.ExtraOfferSlot) n++;
+    if (p == null || !p.IsNegative) continue;
+    if (p.CurseReward == CurseRewardKind.ExtraOfferSlot || p.CurseReward == CurseRewardKind.ExtraOfferAndNoWeapons) n++;
+    else if (p.CurseReward == CurseRewardKind.DarkPactOrOfferNoWeapons && SoulDebtUsedFallback) n++;
    }
    return n;
   }
@@ -111,7 +129,7 @@ namespace BoplDraft {
    foreach (var kv in Levels) {
     if (kv.Value <= 0) continue;
     var p = Catalog.Perk(kv.Key);
-    if (p != null && p.IsNegative && p.CurseReward == CurseRewardKind.DoubleLuck) mul *= 2.0;
+    if (p != null && p.IsNegative && (p.CurseReward == CurseRewardKind.DoubleLuck || p.CurseReward == CurseRewardKind.DoubleLuckAndReroll)) mul *= 2.0;
    }
    return mul;
   }
@@ -121,7 +139,7 @@ namespace BoplDraft {
    foreach (var kv in Levels) {
     if (kv.Value <= 0) continue;
     var p = Catalog.Perk(kv.Key);
-    if (p != null && p.IsNegative && p.CurseReward == CurseRewardKind.RerollPerRound) n++;
+    if (p != null && p.IsNegative && (p.CurseReward == CurseRewardKind.RerollPerRound || p.CurseReward == CurseRewardKind.DoubleLuckAndReroll)) n++;
    }
    return n;
   }
@@ -315,6 +333,7 @@ namespace BoplDraft {
      b.CurseRounds.Remove(cid);
      b.Levels.Remove(cid);
      b.PerkOrder.RemoveAll(x => String.Equals(x, cid, StringComparison.OrdinalIgnoreCase));
+     if (String.Equals(cid, "neg_curse_extend", StringComparison.OrdinalIgnoreCase)) b.SoulDebtUsedFallback = false;
     }
    }
    if (!winner.HasValue) {
@@ -345,8 +364,59 @@ namespace BoplDraft {
   public void Skip(Build b) {
    if (b != null) {
     b.SkipsUsed++;
-    b.PendingGuaranteedRare = false;
+    b.PendingGuaranteedTargets.Clear();
    }
+  }
+
+  string PickRandomGuaranteedTarget(Build b, bool includeGeneral) {
+   var candidates = new List<string>();
+   for (int i = 0; i < b.Weapons.Count; i++) {
+    string w = b.Weapons[i];
+    if (HasEligibleRareOrUniqueForTarget(b, w)) candidates.Add(w);
+   }
+   if (includeGeneral && HasEligibleRareOrUniqueForTarget(b, "General")) candidates.Add("General");
+   if (candidates.Count == 0) {
+    if (b.Weapons.Count > 0) return b.Weapons[rng.Next(b.Weapons.Count)];
+    return "General";
+   }
+   return candidates[rng.Next(candidates.Count)];
+  }
+
+  bool HasEligibleRareOrUniqueForTarget(Build b, string target) {
+   bool wantGen = String.Equals(target, "General", StringComparison.OrdinalIgnoreCase);
+   for (int i = 0; i < Perks.Count; i++) {
+    var p = Perks[i];
+    if (p.Rarity != Rarity.Rare && p.Rarity != Rarity.Unique) continue;
+    if (wantGen ? (p.Weapon != null) : !String.Equals(p.Weapon, target, StringComparison.OrdinalIgnoreCase)) continue;
+    if (b.Eligible(p)) return true;
+   }
+   return false;
+  }
+
+  bool PickTargetedRareOrUnique(List<Card> result, Build b, string target, HashSet<string> excluded, HashSet<string> usedExclGroups) {
+   if (String.IsNullOrEmpty(target)) {
+    return PickWeightedSlot(result, b, excluded, usedExclGroups, 0.0, 1.0, 1.0, 0.0);
+   }
+   bool wantGen = String.Equals(target, "General", StringComparison.OrdinalIgnoreCase);
+   var pool = new List<PerkDef>();
+   for (int i = 0; i < Perks.Count; i++) {
+    var p = Perks[i];
+    if (p.Rarity != Rarity.Rare && p.Rarity != Rarity.Unique) continue;
+    if (wantGen ? (p.Weapon != null) : !String.Equals(p.Weapon, target, StringComparison.OrdinalIgnoreCase)) continue;
+    if (!b.Eligible(p)) continue;
+    if (excluded.Contains("Perk:" + p.Id)) continue;
+    if (!String.IsNullOrEmpty(p.ExclusiveGroup) && usedExclGroups.Contains(p.ExclusiveGroup)) continue;
+    bool dup = false;
+    for (int j = 0; j < result.Count; j++) {
+     if (result[j].Kind == Kind.Perk && String.Equals(result[j].Id, p.Id, StringComparison.OrdinalIgnoreCase)) { dup = true; break; }
+    }
+    if (!dup) pool.Add(p);
+   }
+   if (pool.Count == 0) return false;
+   var pick = pool[rng.Next(pool.Count)];
+   if (!String.IsNullOrEmpty(pick.ExclusiveGroup)) usedExclGroups.Add(pick.ExclusiveGroup);
+   result.Add(new Card(Kind.Perk, pick.Id));
+   return true;
   }
 
   public List<Card> Offer(Build b, bool initial, List<Card> previous = null) {
@@ -373,15 +443,17 @@ namespace BoplDraft {
    double wCommon = hasThreeOrFull ? s.Weight3W_Common : s.WeightLt3W_Common;
    double wRare = (hasThreeOrFull ? s.Weight3W_Rare : s.WeightLt3W_Rare) * luckMul;
    double wUnique = (hasThreeOrFull ? s.Weight3W_Unique : s.WeightLt3W_Unique) * luckMul;
-   double wWeapon = b.MaxWeaponSlots <= 0 ? 0.0 : (hasThreeOrFull ? s.Weight3W_Weapon : s.WeightLt3W_Weapon);
+   double wWeapon = (b.MaxWeaponSlots <= 0 || b.SuppressWeaponsInDraft()) ? 0.0 : (hasThreeOrFull ? s.Weight3W_Weapon : s.WeightLt3W_Weapon);
 
    int startSlot = 0;
-   // Pogo Bopl reward: guarantee 1 Rare or Unique card on the next draft!
-   if (b.PendingGuaranteedRare && targetCount > 0) {
-    if (PickWeightedSlot(result, b, excluded, usedExclGroups, 0.0, wRare > 0 ? wRare : 1.0, wUnique > 0 ? wUnique : 1.0, 0.0) ||
-        PickWeightedSlot(result, b, any, usedExclGroups, 0.0, wRare > 0 ? wRare : 1.0, wUnique > 0 ? wUnique : 1.0, 0.0)) {
-     startSlot = 1;
-    }
+   // Fulfill any pending one-time guaranteed Rare/Unique targets (from Echolocation, Pogo Bopl, Toxic Wake, Simon Says, Bite-Sized)!
+   for (int gi = 0; gi < b.PendingGuaranteedTargets.Count && startSlot < targetCount; gi++) {
+    string target = b.PendingGuaranteedTargets[gi];
+    bool ok = PickTargetedRareOrUnique(result, b, target, excluded, usedExclGroups) ||
+              PickTargetedRareOrUnique(result, b, target, any, usedExclGroups) ||
+              PickWeightedSlot(result, b, excluded, usedExclGroups, 0.0, wRare > 0 ? wRare : 1.0, wUnique > 0 ? wUnique : 1.0, 0.0) ||
+              PickWeightedSlot(result, b, any, usedExclGroups, 0.0, wRare > 0 ? wRare : 1.0, wUnique > 0 ? wUnique : 1.0, 0.0);
+    if (ok) startSlot++;
    }
 
    // When all weapon slots are already filled, offer at most 1 weapon card per perk choice
@@ -408,7 +480,13 @@ namespace BoplDraft {
     if (cursePool.Count == 0) cursePool = EligibleCursePool(b, result, any);
     if (cursePool.Count > 0) {
      var pickedCurse = cursePool[rng.Next(cursePool.Count)];
-     result.Add(new Card(Kind.Perk, pickedCurse.Id));
+     string targetTag = "";
+     if (pickedCurse.CurseReward == CurseRewardKind.GuaranteedRandomOrGenRareNoWeapons) {
+      targetTag = PickRandomGuaranteedTarget(b, true);
+     } else if (pickedCurse.CurseReward == CurseRewardKind.GuaranteedWeaponRareNext) {
+      targetTag = PickRandomGuaranteedTarget(b, false);
+     }
+     result.Add(new Card(Kind.Perk, pickedCurse.Id, targetTag));
     }
    }
 
@@ -586,10 +664,48 @@ namespace BoplDraft {
     b.Levels[p.Id] = b.Level(p.Id) + 1;
     b.PerksPicked++;
     b.RecordPerkPicked(p.Id);
-    b.PendingGuaranteedRare = false;
+    b.PendingGuaranteedTargets.Clear();
     if (p.IsNegative) {
-     b.CurseRounds[p.Id] = Math.Max(1, DraftConfig.Settings.DevilsBargainDuration);
-     if (p.CurseReward == CurseRewardKind.GuaranteedRareNext) b.PendingGuaranteedRare = true;
+     int baseDur = Math.Max(1, DraftConfig.Settings.DevilsBargainDuration);
+     if (String.Equals(p.Id, "neg_curse_extend", StringComparison.OrdinalIgnoreCase)) {
+      // Soul Debt: immediately add +2 rounds to all currently active OTHER negative perks!
+      var otherCurseIds = b.CurseRounds.Keys.ToList();
+      for (int ci = 0; ci < otherCurseIds.Count; ci++) {
+       string oc = otherCurseIds[ci];
+       if (!String.Equals(oc, p.Id, StringComparison.OrdinalIgnoreCase) && b.CurseRounds[oc] > 0) {
+        b.CurseRounds[oc] = b.CurseRounds[oc] + 2;
+       }
+      }
+      b.CurseRounds[p.Id] = baseDur;
+      // Reward: +1 permanent level to Dark Temptation, or if max tier (3): +1 offer slot + no weapons in draft
+      var dp = Catalog.Perk("gen_dark_pact");
+      int curDp = b.Level("gen_dark_pact");
+      if (dp != null && curDp < dp.EffectiveMaxTier()) {
+       b.Levels[dp.Id] = curDp + 1;
+       b.RecordPerkPicked(dp.Id);
+       b.SoulDebtUsedFallback = false;
+      } else {
+       b.SoulDebtUsedFallback = true;
+      }
+     } else {
+      b.CurseRounds[p.Id] = baseDur + b.CurseDurationBonus();
+      if (p.CurseReward == CurseRewardKind.GuaranteedRareNext) {
+       b.PendingGuaranteedTargets.Add("");
+      } else if (p.CurseReward == CurseRewardKind.GuaranteedChosenWeaponRareNext) {
+       string chosenTarget;
+       if (replace >= 0 && replace < b.Weapons.Count) chosenTarget = b.Weapons[replace];
+       else if (replace == b.Weapons.Count) chosenTarget = "General";
+       else if (!String.IsNullOrEmpty(c.RewardTarget)) chosenTarget = c.RewardTarget;
+       else chosenTarget = b.Weapons.Count > 0 ? b.Weapons[0] : "General";
+       b.PendingGuaranteedTargets.Add(chosenTarget);
+      } else if (p.CurseReward == CurseRewardKind.GuaranteedRandomOrGenRareNoWeapons) {
+       string t = !String.IsNullOrEmpty(c.RewardTarget) ? c.RewardTarget : PickRandomGuaranteedTarget(b, true);
+       b.PendingGuaranteedTargets.Add(t);
+      } else if (p.CurseReward == CurseRewardKind.GuaranteedWeaponRareNext) {
+       string t = !String.IsNullOrEmpty(c.RewardTarget) ? c.RewardTarget : PickRandomGuaranteedTarget(b, false);
+       b.PendingGuaranteedTargets.Add(t);
+      }
+     }
     }
     b.TrimWeaponSlots();
     return true;
@@ -597,7 +713,7 @@ namespace BoplDraft {
    if (!Weapons.Any(w => String.Equals(w.Id, c.Id, StringComparison.OrdinalIgnoreCase)) || b.Equipped(c.Id)) return false;
    int maxSlots = b.MaxWeaponSlots;
    if (maxSlots <= 0) return false;
-   b.PendingGuaranteedRare = false;
+   b.PendingGuaranteedTargets.Clear();
    if (b.Weapons.Count < maxSlots) {
     b.Weapons.Add(c.Id);
     b.WeaponsPicked++;
@@ -630,7 +746,11 @@ namespace BoplDraft {
     b.RerollsUsed = bs.RerollsUsed;
     b.SkipsUsed = bs.SkipsUsed;
     b.WeaponsPicked = bs.WeaponsPicked;
-    b.PendingGuaranteedRare = bs.PendingGuaranteedRare;
+    b.SoulDebtUsedFallback = bs.SoulDebtUsedFallback;
+    b.PendingGuaranteedTargets.Clear();
+    if (bs.PendingGuaranteedTargets != null) {
+     for (int gi = 0; gi < bs.PendingGuaranteedTargets.Count; gi++) b.PendingGuaranteedTargets.Add(bs.PendingGuaranteedTargets[gi] ?? "");
+    }
     foreach (var kv in bs.Levels) {
      if (!String.IsNullOrEmpty(kv.Key) && kv.Value > 0) b.Levels[kv.Key] = kv.Value;
     }
@@ -713,7 +833,11 @@ namespace BoplDraft {
     target.RerollsUsed = Math.Max(0, bs.RerollsUsed);
     target.SkipsUsed = Math.Max(0, bs.SkipsUsed);
     target.WeaponsPicked = Math.Max(0, bs.WeaponsPicked);
-    target.PendingGuaranteedRare = bs.PendingGuaranteedRare;
+    target.SoulDebtUsedFallback = bs.SoulDebtUsedFallback;
+    target.PendingGuaranteedTargets.Clear();
+    if (bs.PendingGuaranteedTargets != null) {
+     for (int gi = 0; gi < bs.PendingGuaranteedTargets.Count; gi++) target.PendingGuaranteedTargets.Add(bs.PendingGuaranteedTargets[gi] ?? "");
+    }
     target.Levels.Clear();
     target.CurseRounds.Clear();
     target.PerkOrder.Clear();
@@ -811,7 +935,9 @@ namespace BoplDraft {
   public List<string> Weapons = new List<string>();
   public Dictionary<string, int> Levels = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
   public Dictionary<string, int> CurseRounds = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-  public bool PendingGuaranteedRare;
+  public List<string> PendingGuaranteedTargets = new List<string>();
+  public bool PendingGuaranteedRare { get { return PendingGuaranteedTargets.Count > 0; } }
+  public bool SoulDebtUsedFallback;
   public List<string> PerkOrder = new List<string>();
 
   public static BuildSnapshot FromBuild(Build b) {
@@ -827,7 +953,8 @@ namespace BoplDraft {
    bs.RerollsUsed = b.RerollsUsed;
    bs.SkipsUsed = b.SkipsUsed;
    bs.WeaponsPicked = b.WeaponsPicked;
-   bs.PendingGuaranteedRare = b.PendingGuaranteedRare;
+   bs.SoulDebtUsedFallback = b.SoulDebtUsedFallback;
+   for (int i = 0; i < b.PendingGuaranteedTargets.Count; i++) bs.PendingGuaranteedTargets.Add(b.PendingGuaranteedTargets[i] ?? "");
    for (int i = 0; i < b.Weapons.Count; i++) bs.Weapons.Add(b.Weapons[i]);
    var ordered = b.OrderedPerkIds();
    for (int i = 0; i < ordered.Count; i++) {
@@ -846,8 +973,9 @@ namespace BoplDraft {
     Id = Id, Team = Team, Credits = Credits, Losses = Losses,
     Kills = Kills, Deaths = Deaths, PerksPicked = PerksPicked,
     RerollsUsed = RerollsUsed, SkipsUsed = SkipsUsed, WeaponsPicked = WeaponsPicked,
-    PendingGuaranteedRare = PendingGuaranteedRare
+    SoulDebtUsedFallback = SoulDebtUsedFallback
    };
+   for (int i = 0; i < PendingGuaranteedTargets.Count; i++) c.PendingGuaranteedTargets.Add(PendingGuaranteedTargets[i]);
    for (int i = 0; i < Weapons.Count; i++) c.Weapons.Add(Weapons[i]);
    foreach (var kv in Levels) c.Levels[kv.Key] = kv.Value;
    foreach (var kv in CurseRounds) c.CurseRounds[kv.Key] = kv.Value;
@@ -911,7 +1039,7 @@ namespace BoplDraft {
     }
    }
    if (queue != null) foreach (var id in queue) s.Queue.Add(id);
-   if (cards != null) foreach (var c in cards) s.Cards.Add(new Card(c.Kind, c.Id));
+   if (cards != null) foreach (var c in cards) s.Cards.Add(new Card(c.Kind, c.Id, c.RewardTarget));
    return s;
   }
  }
@@ -952,7 +1080,7 @@ namespace BoplDraft {
  }
 
  public static class DraftProtocol {
-  public const byte Version = 5;
+  public const byte Version = 6;
   public const int HeaderSize = 8;
   public const int MaxPacketSize = 3800;
   public static readonly byte[] Magic = { (byte)'B', (byte)'D', (byte)'R', (byte)'F' };
@@ -1077,7 +1205,11 @@ namespace BoplDraft {
     WritePerkRef(w, pk);
     w.Write((ushort)Math.Min(65535, Math.Max(0, b.Levels[pk])));
    }
-   w.Write(b.PendingGuaranteedRare);
+   w.Write(b.SoulDebtUsedFallback);
+   w.Write((byte)Math.Min(255, b.PendingGuaranteedTargets.Count));
+   for (int gi = 0; gi < b.PendingGuaranteedTargets.Count && gi < 255; gi++) {
+    WriteStr(w, b.PendingGuaranteedTargets[gi] ?? "");
+   }
    var curseEntries = b.CurseRounds.Where(kv => kv.Value > 0).OrderBy(kv => kv.Key, StringComparer.Ordinal).ToList();
    w.Write((byte)Math.Min(255, curseEntries.Count));
    for (int ci = 0; ci < curseEntries.Count && ci < 255; ci++) {
@@ -1100,7 +1232,9 @@ namespace BoplDraft {
     b.Levels[pid] = lvl;
     if (!String.IsNullOrEmpty(pid) && lvl > 0 && !b.PerkOrder.Contains(pid)) b.PerkOrder.Add(pid);
    }
-   b.PendingGuaranteedRare = r.ReadBoolean();
+   b.SoulDebtUsedFallback = r.ReadBoolean();
+   int gc = r.ReadByte();
+   for (int j = 0; j < gc; j++) b.PendingGuaranteedTargets.Add(ReadStr(r));
    int cc = r.ReadByte();
    for (int j = 0; j < cc; j++) {
     string cid = ReadPerkRef(r);
@@ -1144,6 +1278,7 @@ namespace BoplDraft {
    foreach (var c in s.Cards) {
     w.Write((byte)c.Kind);
     if (c.Kind == Kind.Weapon) WriteWeaponRef(w, c.Id, weapons); else WritePerkRef(w, c.Id);
+    WriteStr(w, c.RewardTarget ?? "");
    }
    w.Write((byte)s.Builds.Count);
    foreach (var b in s.Builds.OrderBy(x => x.Id)) {
@@ -1163,7 +1298,7 @@ namespace BoplDraft {
    s.RoundMessage = ReadStr(r);
    int sc = r.ReadByte(); for (int i = 0; i < sc; i++) { int t = r.ReadByte(); int v = r.ReadUInt16(); s.Scores[t] = v; }
    int qc = r.ReadByte(); for (int i = 0; i < qc; i++) s.Queue.Add(r.ReadByte());
-   int cc = r.ReadByte(); for (int i = 0; i < cc; i++) { Kind k = (Kind)r.ReadByte(); string id = k == Kind.Weapon ? ReadWeaponRef(r, weapons) : ReadPerkRef(r); s.Cards.Add(new Card(k, id)); }
+   int cc = r.ReadByte(); for (int i = 0; i < cc; i++) { Kind k = (Kind)r.ReadByte(); string id = k == Kind.Weapon ? ReadWeaponRef(r, weapons) : ReadPerkRef(r); string rt = ReadStr(r); s.Cards.Add(new Card(k, id, rt)); }
    int bc = r.ReadByte();
    for (int i = 0; i < bc; i++) {
     s.Builds.Add(ReadBuildSnapshot(r, weapons));

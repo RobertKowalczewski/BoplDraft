@@ -60,13 +60,15 @@ public static class CoreTests {
    DraftConfig.ResetAllToDefaults();
    var weapons = Weapons();
    Check(weapons.Count == 29, "roster count 29");
-   Check(Catalog.Perks.Count == 260, "catalog count 260 (got " + Catalog.Perks.Count + ")");
+   Check(Catalog.Perks.Count == 267, "catalog count 267 (got " + Catalog.Perks.Count + ")");
    Check(Catalog.Perk("gen_scavenger") == null, "Scavenger removed");
    Check(Catalog.Perk("time_rewind") == null, "Temporal Anchor removed");
    Check(Catalog.Perk("push_slow") == null, "Sticky Push removed");
    Check(Math.Abs(Catalog.Perk("invis_speed").Val(0) - 40.0) < 1e-6 && Math.Abs(Catalog.Perk("invis_speed").Val(1) - 80.0) < 1e-6 && Math.Abs(Catalog.Perk("invis_speed").Val(2) - 120.0) < 1e-6, "Phantom Sprint 40/80/120");
-   Check(Catalog.Perks.Count(p => p.IsNegative) == 12, "12 Devil's Bargain negative perks");
-   Check(Catalog.Perks.Count(p => p.IsNegative && p.ClientOnly) == 3, "3 client-sided curses");
+   Check(Catalog.Perks.Count(p => p.IsNegative) == 19, "19 Devil's Bargain negative perks");
+   Check(Catalog.Perks.Count(p => p.IsNegative && p.ClientOnly) == 4, "4 client-sided curses");
+   Check(Math.Abs(Catalog.Perk("neg_shuffled_deck").Val(0) - 4.0) < 1e-6, "Shuffled Deck interval 4s");
+   Check(Math.Abs(Catalog.Perk("neg_ticking_fuse").Val(0) - 15.0) < 1e-6, "Ticking Fuse timer 15s");
    Check(Catalog.Perk("gen_dark_pact") != null && Catalog.Perk("gen_dark_pact").Rarity == Rarity.Rare && Math.Abs(Catalog.Perk("gen_dark_pact").Val(0) - 20.0) < 1e-6 && Math.Abs(Catalog.Perk("gen_dark_pact").Val(2) - 60.0) < 1e-6, "gen_dark_pact tiers 20/40/60");
    Check(Catalog.Perks.Select(p => p.Id).Distinct(StringComparer.OrdinalIgnoreCase).Count() == Catalog.Perks.Count, "all perk IDs unique");
    Check(Catalog.Perk("tesla_invisible") == null, "invisible tesla removed");
@@ -358,17 +360,18 @@ public static class CoreTests {
     Check(sbP1.Level(pair[1].Id) == 1 && sbP1.Level(pair[0].Id) == 0, "ApplySingleBuildSnapshot keeps newest exclusive perk");
    }
 
-   // 12. Devil's Bargain (Negative Perks) 6-round duration, rewards, Dark Temptation, local PvP client-only block, save & net round-trip
+   // 12. Devil's Bargain (Negative Perks) 6-round duration, rewards, Soul Debt, targeted Rare/Unique, weapon suppression, local PvP block, save & net round-trip
    var curseEng = new Engine(weapons, Catalog.Perks, 555, 20);
    var cb = curseEng.Add(1, 0);
    curseEng.Add(2, 1);
    curseEng.Choose(cb, new Card(Kind.Weapon, "Bow"));
+   curseEng.Choose(cb, new Card(Kind.Weapon, "Dash"));
    Check(Math.Abs(cb.DevilsBargainChancePercent() - 15.0) < 1e-6, "base Devil's Bargain chance is 15%");
    curseEng.Choose(cb, new Card(Kind.Perk, "gen_dark_pact"));
    Check(Math.Abs(cb.DevilsBargainChancePercent() - 35.0) < 1e-6, "Dark Temptation T1 raises chance to 35%");
    curseEng.Choose(cb, new Card(Kind.Perk, "neg_butter_slime"));
    curseEng.Choose(cb, new Card(Kind.Perk, "neg_flashlight"));
-   curseEng.Choose(cb, new Card(Kind.Perk, "neg_echolocation"));
+   curseEng.Choose(cb, new Card(Kind.Perk, "neg_shuffled_deck"));
    curseEng.Choose(cb, new Card(Kind.Perk, "neg_open_book"));
    Check(cb.ActiveCurseCount() == 4, "4 active curses simultaneously");
    Check(cb.CurseRemainingRounds("neg_butter_slime") == 6, "curse starts with 6 rounds");
@@ -381,43 +384,87 @@ public static class CoreTests {
    Check(cb.Credits == creditsBefore + 6, "Butter Slime granted 6th reroll on final active round");
    Check(cb.ActiveCurseCount() == 0 && cb.Level("neg_butter_slime") == 0 && cb.CurseRounds.Count == 0, "curses automatically disappear after 6 rounds");
 
-   // Pogo Bopl guarantees 1 Rare/Unique on next draft
-   Check(curseEng.Choose(cb, new Card(Kind.Perk, "neg_pogo")), "pick Pogo Bopl");
-   Check(cb.PendingGuaranteedRare, "Pogo Bopl sets PendingGuaranteedRare");
-   var guarOffer = curseEng.Offer(cb, false);
-   Check(guarOffer.Any(c => c.Kind == Kind.Perk && (Catalog.Perk(c.Id).Rarity == Rarity.Rare || Catalog.Perk(c.Id).Rarity == Rarity.Unique)), "Pogo Bopl guarantees at least 1 Rare/Unique card on next draft");
+   // Echolocation: player chooses specific weapon (or General) for 1-time guaranteed Rare/Unique next draft
+   Check(curseEng.Choose(cb, new Card(Kind.Perk, "neg_echolocation"), 0), "pick Echolocation targeting Bow");
+   Check(cb.PendingGuaranteedRare && cb.PendingGuaranteedTargets.Count == 1 && cb.PendingGuaranteedTargets[0] == "Bow", "Echolocation sets targeted Bow guarantee");
+   var echoOffer = curseEng.Offer(cb, false);
+   Check(echoOffer.Any(c => c.Kind == Kind.Perk && Catalog.Perk(c.Id).Weapon == "Bow" && (Catalog.Perk(c.Id).Rarity == Rarity.Rare || Catalog.Perk(c.Id).Rarity == Rarity.Unique)), "Echolocation guarantees Rare/Unique for chosen weapon (Bow)");
    curseEng.Skip(cb);
-   Check(!cb.PendingGuaranteedRare, "PendingGuaranteedRare cleared after draft");
+   Check(!cb.PendingGuaranteedRare, "PendingGuaranteedTargets cleared after draft");
 
-   // Local PvP disables client-sided curses
+   // Pogo Bopl: targeted Rare/Unique + suppresses weapons in draft for its duration!
+   Check(curseEng.Choose(cb, new Card(Kind.Perk, "neg_pogo", "Dash")), "pick Pogo Bopl targeting Dash");
+   Check(cb.SuppressWeaponsInDraft(), "Pogo Bopl suppresses weapons in draft");
+   Check(cb.PendingGuaranteedTargets.Count == 1 && cb.PendingGuaranteedTargets[0] == "Dash", "Pogo Bopl sets targeted Dash guarantee");
+   var pogoOffer = curseEng.Offer(cb, false);
+   Check(!pogoOffer.Any(c => c.Kind == Kind.Weapon), "no weapons offered while Pogo Bopl is active");
+   Check(pogoOffer.Any(c => c.Kind == Kind.Perk && Catalog.Perk(c.Id).Weapon == "Dash" && (Catalog.Perk(c.Id).Rarity == Rarity.Rare || Catalog.Perk(c.Id).Rarity == Rarity.Unique)), "Pogo Bopl guarantees Rare/Unique for Dash");
+   curseEng.Skip(cb);
+
+   // Soul Debt (neg_curse_extend): extends active curses by +2, new curses start at 8, +1 Dark Temptation or fallback (+1 offer + no weapons)
+   var sdEng = new Engine(weapons, Catalog.Perks, 654, 20);
+   var sdb = sdEng.Add(1, 0); sdEng.Add(2, 1);
+   sdEng.Choose(sdb, new Card(Kind.Weapon, "Bow"));
+   sdEng.Choose(sdb, new Card(Kind.Perk, "neg_reverse_move")); // 6 rounds, 2x luck
+   Check(sdb.CurseRemainingRounds("neg_reverse_move") == 6 && Math.Abs(sdb.CurseLuckMultiplier() - 2.0) < 1e-6, "Mirror Brain 6 rounds + 2x luck");
+   sdEng.Choose(sdb, new Card(Kind.Perk, "neg_curse_extend")); // extends Mirror Brain 6->8, grants Dark Temptation T1!
+   Check(sdb.CurseRemainingRounds("neg_reverse_move") == 8 && sdb.CurseRemainingRounds("neg_curse_extend") == 6, "Soul Debt adds +2 rounds to active curses");
+   Check(sdb.Level("gen_dark_pact") == 1 && !sdb.SoulDebtUsedFallback, "Soul Debt grants +1 Dark Temptation");
+   sdEng.Choose(sdb, new Card(Kind.Perk, "neg_blind_hud")); // new curse while Soul Debt active -> 8 rounds! +2x luck & +1 reroll!
+   Check(sdb.CurseRemainingRounds("neg_blind_hud") == 8 && Math.Abs(sdb.CurseLuckMultiplier() - 4.0) < 1e-6 && sdb.BonusRerollsPerRound() == 1, "new curses get +2 duration under Soul Debt; Blindfolded gives 2x luck + 1 reroll");
+   // Test Soul Debt fallback when Dark Temptation is already max tier (3)
+   var sdMaxEng = new Engine(weapons, Catalog.Perks, 655, 20);
+   var sdmb = sdMaxEng.Add(1, 0); sdMaxEng.Add(2, 1);
+   sdMaxEng.Choose(sdmb, new Card(Kind.Weapon, "Bow"));
+   sdMaxEng.Choose(sdmb, new Card(Kind.Perk, "gen_dark_pact"));
+   sdMaxEng.Choose(sdmb, new Card(Kind.Perk, "gen_dark_pact"));
+   sdMaxEng.Choose(sdmb, new Card(Kind.Perk, "gen_dark_pact"));
+   sdMaxEng.Choose(sdmb, new Card(Kind.Perk, "neg_curse_extend"));
+   Check(sdmb.SoulDebtUsedFallback && sdmb.ExtraOfferSlots() == 1 && sdmb.SuppressWeaponsInDraft(), "Soul Debt fallback grants +1 choice and suppresses weapons when Dark Temptation maxed");
+
+   // Ticking Fuse (+1 choice + no weapons), Out of Body (+1 choice, client-only), Toxic Wake & Simon Says (targeted weapon Rare/Unique)
+   var tfEng = new Engine(weapons, Catalog.Perks, 656, 20);
+   var tfb = tfEng.Add(1, 0); tfEng.Add(2, 1);
+   tfEng.Choose(tfb, new Card(Kind.Weapon, "Rock"));
+   tfEng.Choose(tfb, new Card(Kind.Perk, "neg_ticking_fuse"));
+   tfEng.Choose(tfb, new Card(Kind.Perk, "neg_other_pov"));
+   Check(tfb.ExtraOfferSlots() == 2 && tfb.SuppressWeaponsInDraft(), "Ticking Fuse (+1 & no weapons) and Out of Body (+1)");
+   tfEng.Choose(tfb, new Card(Kind.Perk, "neg_poison_trail", "Rock"));
+   Check(tfb.PendingGuaranteedTargets.Count == 1 && tfb.PendingGuaranteedTargets[0] == "Rock", "Toxic Wake guarantees Rare/Unique for target weapon");
+   tfEng.Choose(tfb, new Card(Kind.Perk, "neg_forced_ability", "Rock"));
+   Check(tfb.PendingGuaranteedTargets.Count == 1 && tfb.PendingGuaranteedTargets[0] == "Rock", "Simon Says guarantees Rare/Unique for target weapon");
+
+   // Local PvP disables all 4 client-sided curses (including Out of Body!)
    var localEng = new Engine(weapons, Catalog.Perks, 888, 20);
    localEng.AllowClientSidedCurses = false;
    var lb = localEng.Add(1, 0);
    localEng.Choose(lb, new Card(Kind.Weapon, "Rock"));
    DraftConfig.Settings.DevilsBargainBaseChance = 100.0;
-   for (int t = 0; t < 40; t++) {
+   for (int t = 0; t < 50; t++) {
     var lo = localEng.Offer(lb, false);
     ValidateOffer(localEng, lb, lo, false);
     Check(!lo.Any(c => c.Kind == Kind.Perk && Catalog.Perk(c.Id).ClientOnly), "no client-only curse offered in local PvP");
    }
    DraftConfig.ResetAllToDefaults();
 
-   // Save/Load & Net Snapshot round-trip of CurseRounds, PendingGuaranteedRare, PicksRemaining
+   // Save/Load & Net Snapshot Protocol v6 round-trip of CurseRounds, PendingGuaranteedTargets, SoulDebtUsedFallback, Card.RewardTarget, PicksRemaining
    var cSaveEng = new Engine(weapons, Catalog.Perks, 321, 10);
    var csb = cSaveEng.Add(1, 0); cSaveEng.Add(2, 1);
    cSaveEng.Choose(csb, new Card(Kind.Weapon, "Dash"));
-   cSaveEng.Choose(csb, new Card(Kind.Perk, "neg_pogo"));
+   cSaveEng.Choose(csb, new Card(Kind.Perk, "neg_pogo", "Dash"));
+   csb.SoulDebtUsedFallback = true;
    cSaveEng.EndRound(0); // Pogo Bopl now has 5 rounds left
    string cSaveTxt = MatchSaveManager.Serialize(cSaveEng);
    var cSaveData = MatchSaveManager.Deserialize(cSaveTxt);
    var cLoadEng = new Engine(weapons, Catalog.Perks, 1, 10);
    cLoadEng.Add(1, 0); cLoadEng.Add(2, 1);
    Check(cLoadEng.ApplySaveData(cSaveData), "ApplySaveData with active curses");
-   Check(cLoadEng.Builds[1].CurseRemainingRounds("neg_pogo") == 5 && cLoadEng.Builds[1].PendingGuaranteedRare, "Save/Load preserves CurseRounds and PendingGuaranteedRare");
-   var cSnap = DraftSnapshot.Capture(cSaveEng, 77, 2, DraftPhase.Draft, 1, new int[0], new[] { new Card(Kind.Perk, "neg_open_book") }, "curse", 0, -1, -1, false);
+   Check(cLoadEng.Builds[1].CurseRemainingRounds("neg_pogo") == 5 && cLoadEng.Builds[1].PendingGuaranteedRare && cLoadEng.Builds[1].PendingGuaranteedTargets[0] == "Dash" && cLoadEng.Builds[1].SoulDebtUsedFallback, "Save/Load preserves CurseRounds, targeted guarantee, and SoulDebtUsedFallback");
+   var cSnap = DraftSnapshot.Capture(cSaveEng, 77, 2, DraftPhase.Draft, 1, new int[0], new[] { new Card(Kind.Perk, "neg_poison_trail", "Dash") }, "curse", 0, -1, -1, false);
    cSnap.PicksRemaining = 2; cSnap.PicksTotal = 2;
    var cSnapOut = DraftProtocol.DecodeSnapshot(DraftProtocol.EncodeSnapshot(cSnap, orderedWeapons), orderedWeapons);
-   Check(cSnapOut.PicksRemaining == 2 && cSnapOut.PicksTotal == 2 && cSnapOut.Builds[0].CurseRounds["neg_pogo"] == 5 && cSnapOut.Builds[0].PendingGuaranteedRare, "Protocol v5 preserves multi-pick and curse state");
+   Check(cSnapOut.PicksRemaining == 2 && cSnapOut.PicksTotal == 2 && cSnapOut.Builds[0].CurseRounds["neg_pogo"] == 5 && cSnapOut.Builds[0].PendingGuaranteedTargets.Count == 1 && cSnapOut.Builds[0].PendingGuaranteedTargets[0] == "Dash" && cSnapOut.Builds[0].SoulDebtUsedFallback, "Protocol v6 preserves multi-pick, targeted guarantees, and SoulDebtUsedFallback");
+   Check(cSnapOut.Cards.Count == 1 && cSnapOut.Cards[0].RewardTarget == "Dash", "Protocol v6 preserves Card.RewardTarget");
 
    // Stress test: when all weapon slots are filled, at most 1 weapon card is offered even with high weapon weight
    var capEng = new Engine(weapons, Catalog.Perks, 404, 10);

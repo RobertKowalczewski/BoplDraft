@@ -20,7 +20,21 @@ namespace BoplDraft {
   public GameObject Go;
   public Vector2 Vel;
   public float Life;
+  public float MaxLife;
   public bool AffectedByGravity;
+  public float SpinSpeed;
+  public bool IsBeam;
+  public SpriteRenderer Ren;
+ }
+
+ internal sealed class PoisonTrailBlob {
+  public int OwnerId;
+  public Vec2 Pos;
+  public Fix Age;
+  public bool Armed;
+  public GameObject VisualGo;
+  public SpriteRenderer VisualRen;
+  public Color BaseColor;
  }
 
  internal sealed class SonarBlip {
@@ -47,11 +61,18 @@ namespace BoplDraft {
   public Vector2 Pos;
   public Vector2 Vel;
   public bool Grounded;
+  public StickyRoundedRectangle AttachedPlat;
+  public Fix LocalPlatPos;
+  public float DetachCooldown;
   public float MoveDir = 1f;
   public float DecisionTimer;
   public float JumpTimer;
   public float ShootTimer;
+  public float LungeTimer;
   public float AnimPhase;
+  public int WeaponCycleIdx;
+  public int SortingLayerId;
+  public int SortingOrder;
   public readonly List<FakeProjectileVisual> FakeShots = new List<FakeProjectileVisual>();
  }
 
@@ -72,6 +93,20 @@ namespace BoplDraft {
   static readonly MethodInfo SlimeIsReadyM = AccessTools.Method(typeof(SlimeController), "isAbilityReady");
   static readonly MethodInfo SlimeIsCastableM = AccessTools.Method(typeof(SlimeController), "isAbilityCastable");
 
+  // Cached reflection fields for indicators, camera, and real weapon projectile sprites
+  static readonly FieldInfo AriFollowF = AccessTools.Field(typeof(AbilityReadyIndicator), "followTrans");
+  static readonly FieldInfo AriSpriteRenF = AccessTools.Field(typeof(AbilityReadyIndicator), "spriteRen");
+  static readonly FieldInfo FtLeaderF = AccessTools.Field(typeof(FollowTransform), "Leader");
+  static readonly FieldInfo FtPosOffsetF = AccessTools.Field(typeof(FollowTransform), "PositionOffset");
+  static readonly FieldInfo CamCameraF = AccessTools.Field(typeof(PlayerAverageCamera), "camera");
+  static readonly FieldInfo CamMinZoomF = AccessTools.Field(typeof(PlayerAverageCamera), "MIN_ZOOM");
+  static readonly FieldInfo CamMaxZoomF = AccessTools.Field(typeof(PlayerAverageCamera), "MAX_ZOOM");
+  static readonly FieldInfo CamMinHeightF = AccessTools.Field(typeof(PlayerAverageCamera), "MinHeightAboveFloor");
+  static readonly FieldInfo CamOutsideXF = AccessTools.Field(typeof(PlayerAverageCamera), "outsideLevelX");
+  static readonly FieldInfo BowArrowF = AccessTools.Field(typeof(BowTransform), "Arrow");
+  static readonly FieldInfo ThrowItemPrefabF = AccessTools.Field(typeof(ThrowItem2), "ItemPrefab");
+  static readonly FieldInfo SparkPrefabF = AccessTools.Field(typeof(SparkShot), "SparkPrefab");
+
   // Shared deterministic per-round curse state (cleared on ResetRound)
   static readonly Dictionary<int, Fix> BasePlatformSlip = new Dictionary<int, Fix>();
   static readonly Dictionary<int, Fix> BaseIceSlip = new Dictionary<int, Fix>();
@@ -82,16 +117,24 @@ namespace BoplDraft {
   static readonly Dictionary<int, int> LastUsedAbilityInstId = new Dictionary<int, int>();
   static readonly Dictionary<int, Fix> ShuffleTimers = new Dictionary<int, Fix>();
   static readonly Dictionary<int, int> ShuffleCounts = new Dictionary<int, int>();
+  static readonly Dictionary<int, int[]> ShuffleSlotToButton = new Dictionary<int, int[]>();
   static readonly Dictionary<int, Fix> FuseTimers = new Dictionary<int, Fix>();
   static readonly Dictionary<int, bool> FuseDisarmed = new Dictionary<int, bool>();
   static readonly Dictionary<int, int> FuseStartKills = new Dictionary<int, int>();
   static readonly Dictionary<int, float> FuseDefusedShownUntil = new Dictionary<int, float>();
+  static readonly Dictionary<int, int> ForcedSlotByPlayer = new Dictionary<int, int>();
+  static readonly Dictionary<int, Fix> ForcedTimerByPlayer = new Dictionary<int, Fix>();
+  static readonly Dictionary<int, int> ForcedRollCountByPlayer = new Dictionary<int, int>();
+  static readonly Dictionary<int, int> LastEatenCountByPlayer = new Dictionary<int, int>();
+  static readonly Dictionary<int, Vec2> LastPoisonDropPos = new Dictionary<int, Vec2>();
+  static readonly List<PoisonTrailBlob> PoisonBlobs = new List<PoisonTrailBlob>();
   static readonly Dictionary<int, DemonicCosmeticSet> DemonicCosmetics = new Dictionary<int, DemonicCosmeticSet>();
   static readonly List<FloatingAlert> Alerts = new List<FloatingAlert>();
+  static Vector3[] canonicalIndicatorOffsets;
 
   // Client-only visual curse state
-  static Sprite browsSprite, eyesSprite, hornsSprite, puffSprite, fakeShotSprite;
-  static Texture2D whiteTex, dotTex, bombTex, flashlightTex, echoMaskTex;
+  static Sprite browsSprite, eyesSprite, hornsSprite, puffSprite, fakeShotSprite, poisonBlobSprite, beamLineSprite;
+  static Texture2D whiteTex, dotTex, ringTex, bombTex, flashlightTex, echoMaskTex;
   static Color32[] flashlightPixels, echoMaskPixels;
   static int flashlightLastFrame = -1;
   static int echoMaskLastFrame = -1;
@@ -105,6 +148,12 @@ namespace BoplDraft {
   static readonly System.Random clientRng = new System.Random();
   static GUIStyle hudStyleBold, hudStyleSmall;
 
+  // Out of Body (Client-only camera follow state)
+  static int outOfBodyTargetId = -1;
+  static bool outOfBodyInitialized;
+  static Vector3 outOfBodyCamPos;
+  static float outOfBodyZoom;
+
   const int MaskW = 160;
   const int MaskH = 90;
   const int EchoMaskW = 200;
@@ -112,6 +161,27 @@ namespace BoplDraft {
 
   public static void InstallPatches(Harmony h) {
    h.Patch(AccessTools.Method(typeof(PlayerPhysics), "Move"), new HarmonyMethod(typeof(NegativePerks), "ButterMovePrefix"), null);
+   // Mirror Brain: reverse movement inputs
+   h.Patch(AccessTools.Method(typeof(Player), "InputVector"), null, new HarmonyMethod(typeof(NegativePerks), "MirrorInputPostfix"));
+   // Shuffled Deck (1, 2, or 3 abilities): remap physical buttons 1/2/3 cleanly
+   h.Patch(AccessTools.Method(typeof(Player), "AbilityButton_1_IsDown"), null, new HarmonyMethod(typeof(NegativePerks), "ShuffleButton1Postfix"));
+   h.Patch(AccessTools.Method(typeof(Player), "AbilityButton_2_IsDown"), null, new HarmonyMethod(typeof(NegativePerks), "ShuffleButton2Postfix"));
+   h.Patch(AccessTools.Method(typeof(Player), "AbilityButton_3_IsDown"), null, new HarmonyMethod(typeof(NegativePerks), "ShuffleButton3Postfix"));
+   // Blindfolded: hide ability icons and cooldown indicators
+   h.Patch(AccessTools.Method(typeof(AbilityReadyIndicator), "Update"), null, new HarmonyMethod(typeof(NegativePerks), "BlindfoldIndicatorPostfix"));
+   h.Patch(AccessTools.Method(typeof(AbilityReadyIndicator), "SetCooldownProgress"), null, new HarmonyMethod(typeof(NegativePerks), "BlindfoldIndicatorPostfix"));
+   // Out of Body: client-only camera POV follows another living player
+   h.Patch(AccessTools.Method(typeof(PlayerAverageCamera), "LateUpdate"), null, new HarmonyMethod(typeof(NegativePerks), "OutOfBodyCameraPostfix"));
+   // Variety Act & Simon Says: count REAL activations on cancellable charge abilities (cancelling does NOT count!)
+   var actHook = new HarmonyMethod(typeof(NegativePerks), "OnChargeAbilityActivated");
+   h.Patch(AccessTools.Method(typeof(CastSpell), "Cast"), null, actHook);
+   h.Patch(AccessTools.Method(typeof(BowTransform), "Shoot"), null, actHook);
+   h.Patch(AccessTools.Method(typeof(ThrowItem2), "Fire"), null, actHook);
+   h.Patch(AccessTools.Method(typeof(SparkShot), "Fire"), null, actHook);
+   h.Patch(AccessTools.Method(typeof(Roll), "ReleaseDash"), null, actHook);
+   h.Patch(AccessTools.Method(typeof(MeteorSmash), "Dash"), null, actHook);
+   h.Patch(AccessTools.Method(typeof(MachoThrow2), "Fire"), null, actHook);
+   h.Patch(AccessTools.Method(typeof(PlatformTransform), "CreatePlatform"), null, actHook);
   }
 
   public static void ResetRound() {
@@ -124,15 +194,45 @@ namespace BoplDraft {
    LastUsedAbilityInstId.Clear();
    ShuffleTimers.Clear();
    ShuffleCounts.Clear();
+   ShuffleSlotToButton.Clear();
    FuseTimers.Clear();
    FuseDisarmed.Clear();
    FuseStartKills.Clear();
    FuseDefusedShownUntil.Clear();
+   ForcedSlotByPlayer.Clear();
+   ForcedTimerByPlayer.Clear();
+   ForcedRollCountByPlayer.Clear();
+   LastEatenCountByPlayer.Clear();
+   LastPoisonDropPos.Clear();
+   CleanupPoisonBlobs();
    Alerts.Clear();
    SonarBlips.Clear();
    LastKnownPlayerPos.Clear();
+   outOfBodyTargetId = -1;
+   outOfBodyInitialized = false;
    CleanupCosmetics();
    CleanupPhantom();
+  }
+
+  static void CleanupPoisonBlobs() {
+   for (int i = 0; i < PoisonBlobs.Count; i++) {
+    if (PoisonBlobs[i].VisualGo != null) {
+     try { UObj.Destroy(PoisonBlobs[i].VisualGo); } catch { }
+    }
+   }
+   PoisonBlobs.Clear();
+  }
+
+  static void RemovePoisonBlobsForPlayer(int pid) {
+   for (int i = PoisonBlobs.Count - 1; i >= 0; i--) {
+    if (PoisonBlobs[i].OwnerId == pid) {
+     if (PoisonBlobs[i].VisualGo != null) {
+      try { UObj.Destroy(PoisonBlobs[i].VisualGo); } catch { }
+     }
+     PoisonBlobs.RemoveAt(i);
+    }
+   }
+   LastPoisonDropPos.Remove(pid);
   }
 
   static void CleanupCosmetics() {
@@ -161,6 +261,128 @@ namespace BoplDraft {
    });
   }
 
+  // ==================== MIRROR BRAIN (REVERSED MOVEMENT) ====================
+  public static void MirrorInputPostfix(Player __instance, ref Vec2 __result) {
+   if (!Plugin.Active || Plugin.State != DraftPhase.Fighting || __instance == null) return;
+   if (PerkRuntime.Has(__instance.Id, "neg_reverse_move")) {
+    __result = -__result;
+   }
+  }
+
+  // ==================== SHUFFLED DECK BUTTON REMAPPING (1, 2, OR 3 ABILITIES) ====================
+  static bool ReadRawAbilityButton(Player p, int physSlot) {
+   if (physSlot == 0) return p.AbilityButton_1_IsDown_RAW();
+   if (physSlot == 1) return p.AbilityButton_2_IsDown_RAW();
+   if (physSlot == 2) return p.AbilityButton_3_IsDown_RAW();
+   return false;
+  }
+
+  static void RemapAbilityButton(Player p, int logicalSlot, ref bool result) {
+   if (!Plugin.Active || Plugin.State != DraftPhase.Fighting || p == null) return;
+   int[] map;
+   if (!ShuffleSlotToButton.TryGetValue(p.Id, out map) || map == null || logicalSlot < 0 || logicalSlot >= map.Length) return;
+   result = ReadRawAbilityButton(p, map[logicalSlot]);
+  }
+
+  public static void ShuffleButton1Postfix(Player __instance, ref bool __result) { RemapAbilityButton(__instance, 0, ref __result); }
+  public static void ShuffleButton2Postfix(Player __instance, ref bool __result) { RemapAbilityButton(__instance, 1, ref __result); }
+  public static void ShuffleButton3Postfix(Player __instance, ref bool __result) { RemapAbilityButton(__instance, 2, ref __result); }
+
+  // ==================== BLINDFOLDED (HIDE ABILITIES & COOLDOWNS) ====================
+  public static void BlindfoldIndicatorPostfix(AbilityReadyIndicator __instance) {
+   if (!Plugin.Active || Plugin.State != DraftPhase.Fighting || __instance == null) return;
+   var ft = AriFollowF != null ? AriFollowF.GetValue(__instance) as FollowTransform : __instance.GetComponent<FollowTransform>();
+   if (ft == null) return;
+   var leader = FtLeaderF != null ? FtLeaderF.GetValue(ft) as Transform : null;
+   if (leader == null) return;
+   var sc = leader.GetComponent<SlimeController>();
+   if (sc == null || !PerkRuntime.Has(sc.playerNumber, "neg_blind_hud")) return;
+
+   var sr = AriSpriteRenF != null ? AriSpriteRenF.GetValue(__instance) as SpriteRenderer : __instance.GetComponent<SpriteRenderer>();
+   if (sr != null) sr.enabled = false;
+   var childRens = __instance.GetComponentsInChildren<Renderer>(true);
+   for (int i = 0; i < childRens.Length; i++) {
+    if (childRens[i] != null) childRens[i].enabled = false;
+   }
+  }
+
+  // ==================== OUT OF BODY (CLIENT-ONLY OTHER PLAYER POV) ====================
+  public static void OutOfBodyCameraPostfix(PlayerAverageCamera __instance) {
+   if (!Plugin.Active || Plugin.State != DraftPhase.Fighting || __instance == null) {
+    outOfBodyInitialized = false;
+    return;
+   }
+   SlimeController cursedSlime;
+   Vec2 cursedPos;
+   var localP = GetLocalCursedPlayer("neg_other_pov", out cursedSlime, out cursedPos);
+   if (localP == null) {
+    outOfBodyInitialized = false;
+    return;
+   }
+   var ph = PlayerHandler.Get();
+   if (ph == null) return;
+   var players = ph.PlayerList();
+   if (players == null || players.Count < 2) return;
+
+   // Keep tracking the current target until they die, then smoothly switch to another living player
+   Player target = null;
+   if (outOfBodyTargetId > 0 && outOfBodyTargetId != localP.Id) {
+    var existing = ph.GetPlayer(outOfBodyTargetId);
+    if (existing != null && existing.IsAlive) target = existing;
+   }
+   if (target == null) {
+    var enemies = new List<Player>();
+    var others = new List<Player>();
+    for (int i = 0; i < players.Count; i++) {
+     var p = players[i];
+     if (p == null || !p.IsAlive || p.Id == localP.Id) continue;
+     others.Add(p);
+     if (PerkRuntime.AreEnemies(localP.Id, p.Id)) enemies.Add(p);
+    }
+    var pool = enemies.Count > 0 ? enemies : others;
+    if (pool.Count == 0) return;
+    target = pool[clientRng.Next(pool.Count)];
+    outOfBodyTargetId = target.Id;
+   }
+
+   Vec2 targetPos;
+   SlimeController targetSlime;
+   if (!TryGetActivePlayerWorldPos(target.Id, out targetPos, out targetSlime)) {
+    targetPos = target.Position;
+   }
+
+   Camera cam = CamCameraF != null ? CamCameraF.GetValue(__instance) as Camera : Camera.main;
+   if (cam == null) return;
+   float minZoom = CamMinZoomF != null ? (float)CamMinZoomF.GetValue(__instance) : 10f;
+   float maxZoom = CamMaxZoomF != null ? (float)CamMaxZoomF.GetValue(__instance) : 24f;
+   float minHeight = CamMinHeightF != null ? (float)CamMinHeightF.GetValue(__instance) : -10f;
+   float outsideX = CamOutsideXF != null ? (float)CamOutsideXF.GetValue(__instance) : 4f;
+
+   if (!outOfBodyInitialized) {
+    outOfBodyInitialized = true;
+    outOfBodyCamPos = __instance.transform.position;
+    outOfBodyZoom = cam.orthographicSize;
+   }
+
+   float targetZoom = Mathf.Clamp(minZoom + 2.5f, minZoom, maxZoom);
+   float dt = Mathf.Min(0.05f, Time.unscaledDeltaTime);
+   outOfBodyZoom = Mathf.Lerp(outOfBodyZoom, targetZoom, 1f - Mathf.Exp(-6f * dt));
+
+   float halfW = outOfBodyZoom * cam.aspect;
+   float minX = (float)SceneBounds.Camera_XMin + halfW - outsideX;
+   float maxX = (float)SceneBounds.Camera_XMax - halfW + outsideX;
+   float tx = (float)targetPos.x;
+   float ty = (float)targetPos.y;
+   if (minX <= maxX) tx = Mathf.Clamp(tx, minX, maxX);
+   float maxY = (float)SceneBounds.Camera_YMax;
+   if (minHeight <= maxY) ty = Mathf.Clamp(ty, minHeight, maxY);
+
+   Vector3 desired = new Vector3(tx, ty, outOfBodyCamPos.z);
+   outOfBodyCamPos = Vector3.Lerp(outOfBodyCamPos, desired, 1f - Mathf.Exp(-8.5f * dt));
+   __instance.transform.position = outOfBodyCamPos;
+   cam.orthographicSize = outOfBodyZoom;
+  }
+
   // ==================== BUTTER SLIME (ICE PHYSICS) ====================
   public static void ButterMovePrefix(PlayerPhysics __instance) {
    if (!Plugin.Active || __instance == null) return;
@@ -185,7 +407,19 @@ namespace BoplDraft {
    }
   }
 
-  // ==================== VARIETY ACT (CANNOT USE SAME ABILITY TWICE IN A ROW) ====================
+  // ==================== VARIETY ACT & SIMON SAYS (REAL ACTIVATION TRACKING) ====================
+  static bool IsCancellableChargeAbility(AbilityMonoBehaviour ab) {
+   if (ab == null) return false;
+   return ab.GetComponent<CastSpell>() != null ||
+          ab.GetComponent<BowTransform>() != null ||
+          ab.GetComponent<ThrowItem2>() != null ||
+          ab.GetComponent<SparkShot>() != null ||
+          ab.GetComponent<Roll>() != null ||
+          ab.GetComponent<MeteorSmash>() != null ||
+          ab.GetComponent<MachoThrow2>() != null ||
+          ab.GetComponent<PlatformTransform>() != null;
+  }
+
   public static bool IsBlockedByNoRepeat(SlimeController sc, int slotIndex) {
    if (sc == null || !PerkRuntime.Has(sc.playerNumber, "neg_no_repeat")) return false;
    var abilities = SlimeAbilitiesF != null ? SlimeAbilitiesF.GetValue(sc) as List<AbilityMonoBehaviour> : null;
@@ -196,15 +430,86 @@ namespace BoplDraft {
    return LastUsedAbilityInstId.TryGetValue(sc.playerNumber, out lastInst) && lastInst == ab.GetInstanceID();
   }
 
-  public static void RecordAbilityUsed(SlimeController sc, int slotIndex) {
+  public static bool IsBlockedByForcedAbility(SlimeController sc, int slotIndex) {
+   if (sc == null || !PerkRuntime.Has(sc.playerNumber, "neg_forced_ability")) return false;
+   var abilities = SlimeAbilitiesF != null ? SlimeAbilitiesF.GetValue(sc) as List<AbilityMonoBehaviour> : null;
+   if (abilities == null || abilities.Count == 0 || slotIndex < 0 || slotIndex >= abilities.Count) return false;
+   int forced;
+   if (!ForcedSlotByPlayer.TryGetValue(sc.playerNumber, out forced)) return false;
+   if (forced < 0 || forced >= abilities.Count) return false;
+   return slotIndex != forced;
+  }
+
+  public static void OnEnterAbility(SlimeController sc, int slotIndex) {
    if (sc == null) return;
    var abilities = SlimeAbilitiesF != null ? SlimeAbilitiesF.GetValue(sc) as List<AbilityMonoBehaviour> : null;
    if (abilities == null || slotIndex < 0 || slotIndex >= abilities.Count || abilities[slotIndex] == null) return;
-   LastUsedAbilityInstId[sc.playerNumber] = abilities[slotIndex].GetInstanceID();
+   var ab = abilities[slotIndex];
+   // Cancellable charge abilities only register when actually fired/cast (via OnChargeAbilityActivated)!
+   if (!IsCancellableChargeAbility(ab)) {
+    MarkAbilityActivated(sc.playerNumber, ab.GetInstanceID());
+   }
+  }
+
+  public static void OnChargeAbilityActivated(MonoBehaviour __instance) {
+   if (!Plugin.Active || Plugin.State != DraftPhase.Fighting || __instance == null) return;
+   int pid = 0;
+   var ab = __instance.GetComponent<Ability>();
+   if (ab != null) pid = ab.GetPlayerInfo().playerId;
+   if (pid <= 0) {
+    var holder = __instance.GetComponent<IPlayerIdHolder>();
+    if (holder != null) pid = holder.GetPlayerId();
+   }
+   var amb = __instance.GetComponent<AbilityMonoBehaviour>();
+   if (pid <= 0 || amb == null) return;
+   MarkAbilityActivated(pid, amb.GetInstanceID());
+  }
+
+  static void MarkAbilityActivated(int pid, int abInstId) {
+   if (pid <= 0) return;
+   LastUsedAbilityInstId[pid] = abInstId;
+   // Simon Says: as soon as the circled ability is actually activated, roll a new random ability & reset 10s timer!
+   if (PerkRuntime.Has(pid, "neg_forced_ability")) {
+    int abCount = GetPlayerAbilityCount(pid);
+    if (abCount > 0) {
+     ForcedSlotByPlayer[pid] = RollForcedAbilitySlot(pid, abCount);
+     double dur = PerkRuntime.Val(pid, "neg_forced_ability");
+     ForcedTimerByPlayer[pid] = PerkRuntime.FixFromDouble(dur > 0 ? dur : 10.0);
+    }
+   }
+  }
+
+  static int GetPlayerAbilityCount(int pid) {
+   var slimes = Resources.FindObjectsOfTypeAll<SlimeController>();
+   for (int i = 0; i < slimes.Length; i++) {
+    var sc = slimes[i];
+    if (sc == null || sc.IsDestroyed || !sc.gameObject.scene.IsValid() || sc.playerNumber != pid) continue;
+    if (PerkRuntime.ActiveDecoySlimes.Contains(sc.GetInstanceID())) continue;
+    var abs = SlimeAbilitiesF != null ? SlimeAbilitiesF.GetValue(sc) as List<AbilityMonoBehaviour> : null;
+    if (abs != null && abs.Count > 0) return abs.Count;
+   }
+   Build b = PerkRuntime.EffectiveBuild(pid);
+   return b != null ? b.Weapons.Count : 0;
+  }
+
+  static int RollForcedAbilitySlot(int pid, int abCount) {
+   if (abCount <= 1) return 0;
+   int rollIdx;
+   ForcedRollCountByPlayer.TryGetValue(pid, out rollIdx);
+   rollIdx++;
+   ForcedRollCountByPlayer[pid] = rollIdx;
+   int seed = (Plugin.Match != null ? Plugin.Match.Seed : 1337) ^
+              ((Plugin.Match != null ? Plugin.Match.Rounds : 0) * 6271) ^
+              (pid * 257) ^ (rollIdx * 4813);
+   var rng = new System.Random(seed);
+   return rng.Next(abCount);
   }
 
   public static void OnPlayerKilled(int pid) {
    LastUsedAbilityInstId.Remove(pid);
+   ForcedSlotByPlayer.Remove(pid);
+   ForcedTimerByPlayer.Remove(pid);
+   RemovePoisonBlobsForPlayer(pid);
   }
 
   // ==================== SHARED SIMULATION TICK ====================
@@ -232,7 +537,7 @@ namespace BoplDraft {
 
     if (isDecoy || GameTime.IsTimeStoppedFor(pid)) continue;
 
-    // 2. Hot Feet: staying still on a surface for >1.5s launches you upward in smoke
+    // 2. Hot Feet: staying still on a surface for >1.5s launches you upward in a visible puff of smoke!
     if (PerkRuntime.Has(pid, "neg_hot_feet") && sc.playerPhysics != null && sc.body != null) {
      bool grounded = sc.playerPhysics.IsGrounded();
      if (grounded && !isInAb && Fix.Abs(sc.playerPhysics.groundedSpeed) < (Fix)0.85) {
@@ -249,7 +554,10 @@ namespace BoplDraft {
        sc.body.selfImposedVelocity = launchDir * (Fix)26L;
        sc.body.externalVelocity = Vec2.zero;
        try { AudioManager.Get().Play("jump"); } catch { }
-       SpawnSmokePuffVisual(new Vector3((float)footPos.x, (float)footPos.y, 0f), new Color(1f, 0.56f, 0.24f, 0.92f));
+       var baseRen = SlimeSpriteRenF != null ? SlimeSpriteRenF.GetValue(sc) as SpriteRenderer : sc.GetComponent<SpriteRenderer>();
+       int sLayer = baseRen != null ? baseRen.sortingLayerID : 0;
+       int sOrder = baseRen != null ? baseRen.sortingOrder : 10;
+       SpawnSmokePuffVisual(new Vector3((float)footPos.x, (float)footPos.y, 0f), new Color(1f, 0.92f, 0.80f, 0.96f), sLayer, sOrder, true);
       }
       HotFeetTimers[sid] = cur;
      } else {
@@ -299,7 +607,7 @@ namespace BoplDraft {
          timers[slot] = Fix.Zero;
          if (SlimeEnterAbM != null) {
           SlimeEnterAbM.Invoke(sc, new object[] { slot, false });
-          break; // only enter one ability this tick
+          break;
          }
         }
        } else {
@@ -309,28 +617,30 @@ namespace BoplDraft {
      }
     }
 
-    // 5. Shuffled Deck: every 10s, deterministically scramble equipped abilities across buttons 1/2/3
+    // 5. Shuffled Deck: every 4s, deterministically scramble abilities across buttons 1/2/3 (works for 1, 2, or 3 abilities!)
     if (PerkRuntime.Has(pid, "neg_shuffled_deck")) {
+     EnsureCanonicalIndicatorOffsets(sc);
      Fix st;
      ShuffleTimers.TryGetValue(sid, out st);
      st += dt;
-     Fix interval = PerkRuntime.FixFromDouble(PerkRuntime.Val(pid, "neg_shuffled_deck") > 0 ? PerkRuntime.Val(pid, "neg_shuffled_deck") : 10.0);
+     double iv = PerkRuntime.Val(pid, "neg_shuffled_deck");
+     Fix interval = PerkRuntime.FixFromDouble(iv > 0 ? iv : 4.0);
      if (st >= interval && !isInAb) {
       st = Fix.Zero;
       int scnt;
       ShuffleCounts.TryGetValue(sid, out scnt);
       scnt++;
       ShuffleCounts[sid] = scnt;
-      ShufflePlayerDeck(sc, player, scnt);
+      ShufflePlayerDeck(sc, scnt);
      }
      ShuffleTimers[sid] = st;
     }
 
-    // 6. Ticking Fuse: 20s bomb ticks above head; get a kill before 0 or explode!
+    // 6. Ticking Fuse: 15s bomb ticks above head; get a kill before 0 or explode!
     if (PerkRuntime.Has(pid, "neg_ticking_fuse")) {
      if (!FuseTimers.ContainsKey(pid)) {
       double dur = PerkRuntime.Val(pid, "neg_ticking_fuse");
-      FuseTimers[pid] = PerkRuntime.FixFromDouble(dur > 0 ? dur : 20.0);
+      FuseTimers[pid] = PerkRuntime.FixFromDouble(dur > 0 ? dur : 15.0);
       FuseStartKills[pid] = player.Kills;
       FuseDisarmed[pid] = false;
      }
@@ -355,67 +665,262 @@ namespace BoplDraft {
       }
      }
     }
+
+    // 7. Simon Says: one random ability is circled every 10s; only that ability can be used!
+    if (PerkRuntime.Has(pid, "neg_forced_ability")) {
+     var abilities = SlimeAbilitiesF != null ? SlimeAbilitiesF.GetValue(sc) as List<AbilityMonoBehaviour> : null;
+     if (abilities != null && abilities.Count > 0) {
+      double dur = PerkRuntime.Val(pid, "neg_forced_ability");
+      Fix interval = PerkRuntime.FixFromDouble(dur > 0 ? dur : 10.0);
+      if (!ForcedSlotByPlayer.ContainsKey(pid)) {
+       ForcedSlotByPlayer[pid] = RollForcedAbilitySlot(pid, abilities.Count);
+       ForcedTimerByPlayer[pid] = interval;
+      } else {
+       if (ForcedSlotByPlayer[pid] >= abilities.Count) ForcedSlotByPlayer[pid] = RollForcedAbilitySlot(pid, abilities.Count);
+       Fix rem = ForcedTimerByPlayer[pid] - dt;
+       if (rem <= Fix.Zero && !isInAb) {
+        ForcedSlotByPlayer[pid] = RollForcedAbilitySlot(pid, abilities.Count);
+        rem = interval;
+       }
+       ForcedTimerByPlayer[pid] = rem;
+      }
+     }
+    }
+
+    // 8. Bite-Sized: eating someone grants a guaranteed Rare/Unique on your next draft!
+    if (PerkRuntime.Has(pid, "neg_tiny_start")) {
+     int curEaten = player.playersEatenCountThisRound;
+     int prevEaten;
+     LastEatenCountByPlayer.TryGetValue(pid, out prevEaten);
+     if (curEaten > prevEaten) {
+      int gained = curEaten - prevEaten;
+      LastEatenCountByPlayer[pid] = curEaten;
+      Build mb;
+      if (Plugin.Match != null && Plugin.Match.Builds.TryGetValue(pid, out mb) && mb != null) {
+       for (int g = 0; g < gained; g++) mb.PendingGuaranteedTargets.Add("");
+      }
+      if (sc.body != null) {
+       AddAlert(new Vector3((float)sc.body.position.x, (float)sc.body.position.y + 2.5f, 0f), "EATEN! GUARANTEED RARE/UNIQUE!", new Color32(255, 202, 105, 255), 2.1f);
+      }
+     }
+    }
+
+    // 9. Toxic Wake: leave slime trail blobs on surfaces; after 4s each blob turns poisoned and kills ONLY you!
+    if (PerkRuntime.Has(pid, "neg_poison_trail") && sc.playerPhysics != null && sc.body != null && sc.playerPhysics.IsGrounded()) {
+     Vec2 pos = sc.body.position;
+     Vec2 lastDrop;
+     bool shouldDrop = !LastPoisonDropPos.TryGetValue(pid, out lastDrop) || Vec2.SqrMagnitude(pos - lastDrop) >= (Fix)0.64;
+     if (shouldDrop) {
+      LastPoisonDropPos[pid] = pos;
+      SpawnPoisonBlob(sc, player, pos);
+     }
+    }
    }
 
-   // 7. Projectile Magnet: enemy projectiles and items within medium range curve gently toward cursed players
+   // Tick all Toxic Wake blobs (arm after 4s, expire after 13s, lethal ONLY to owner!)
+   TickPoisonBlobs(slimes, ph, dt);
+
+   // 10. Projectile Magnet: enemy projectiles and items within medium range curve gently toward cursed players
    TickProjectileMagnet(slimes, dt);
   }
 
-  static void ShufflePlayerDeck(SlimeController sc, Player player, int shuffleIndex) {
-   var abilities = SlimeAbilitiesF != null ? SlimeAbilitiesF.GetValue(sc) as List<AbilityMonoBehaviour> : null;
-   if (abilities == null || abilities.Count < 2) return;
-   int n = abilities.Count;
-   int seed = (Plugin.Match != null ? Plugin.Match.Seed : 1337) ^ ((Plugin.Match != null ? Plugin.Match.Rounds : 0) * 7919) ^ (sc.playerNumber * 131) ^ (shuffleIndex * 3571);
-   var rng = new System.Random(seed);
-   int[] perm = new int[n];
-   for (int i = 0; i < n; i++) perm[i] = i;
-   // Guarantee a non-identity permutation so the deck genuinely scrambles!
-   if (n == 2) {
-    perm[0] = 1; perm[1] = 0;
-   } else {
-    bool same = true;
-    for (int tries = 0; tries < 8 && same; tries++) {
-     for (int i = n - 1; i > 0; i--) {
-      int j = rng.Next(i + 1);
-      int tmp = perm[i]; perm[i] = perm[j]; perm[j] = tmp;
-     }
-     same = true;
-     for (int i = 0; i < n; i++) if (perm[i] != i) { same = false; break; }
+  static void SpawnPoisonBlob(SlimeController sc, Player player, Vec2 pos) {
+   EnsureCosmeticSprites();
+   int pid = sc.playerNumber;
+   // Cap at 45 blobs per player
+   int countForOwner = 0;
+   int oldestIdx = -1;
+   for (int i = 0; i < PoisonBlobs.Count; i++) {
+    if (PoisonBlobs[i].OwnerId == pid) {
+     if (oldestIdx < 0) oldestIdx = i;
+     countForOwner++;
     }
-    if (same) { int tmp = perm[0]; perm[0] = perm[1]; perm[1] = tmp; }
+   }
+   if (countForOwner >= 45 && oldestIdx >= 0) {
+    if (PoisonBlobs[oldestIdx].VisualGo != null) { try { UObj.Destroy(PoisonBlobs[oldestIdx].VisualGo); } catch { } }
+    PoisonBlobs.RemoveAt(oldestIdx);
    }
 
-   var oldAbs = new List<AbilityMonoBehaviour>(abilities);
-   for (int i = 0; i < n; i++) abilities[i] = oldAbs[perm[i]];
+   Color slimeCol = new Color(0.55f, 0.85f, 1f, 0.38f);
+   try {
+    if (player != null && player.Color != null && player.Color.HasProperty("_MainColor")) {
+     Color mc = player.Color.GetColor("_MainColor");
+     slimeCol = new Color(mc.r, mc.g, mc.b, 0.36f);
+    }
+   } catch { }
 
-   var timers = SlimeTimersF != null ? SlimeTimersF.GetValue(sc) as Fix[] : null;
-   if (timers != null && timers.Length >= n) {
-    var oldTimers = new Fix[n];
-    for (int i = 0; i < n; i++) oldTimers[i] = timers[i];
-    for (int i = 0; i < n; i++) timers[i] = oldTimers[perm[i]];
-   }
+   var baseRen = SlimeSpriteRenF != null ? SlimeSpriteRenF.GetValue(sc) as SpriteRenderer : sc.GetComponent<SpriteRenderer>();
+   int sLayer = baseRen != null ? baseRen.sortingLayerID : 0;
+   int sOrder = baseRen != null ? baseRen.sortingOrder - 2 : 3;
 
-   if (player != null && player.AbilityIcons != null && player.AbilityIcons.Count >= n) {
-    var oldIcons = new List<Sprite>(player.AbilityIcons);
-    for (int i = 0; i < n; i++) player.AbilityIcons[i] = oldIcons[perm[i]];
-    var inds = SlimeReadyIndF != null ? SlimeReadyIndF.GetValue(sc) as AbilityReadyIndicator[] : null;
-    if (inds != null) {
-     for (int i = 0; i < n && i < inds.Length; i++) {
-      if (inds[i] != null && player.AbilityIcons[i] != null) {
-       inds[i].SetSprite(player.AbilityIcons[i], true);
-       inds[i].ResetAnimation();
+   var go = new GameObject("BoplDraftPoisonBlob");
+   go.transform.position = new Vector3((float)pos.x, (float)pos.y, 0f);
+   float scScale = Mathf.Clamp(player != null ? (float)player.Scale : 1f, 0.55f, 2.0f);
+   go.transform.localScale = new Vector3(0.72f * scScale, 0.72f * scScale, 1f);
+   var ren = go.AddComponent<SpriteRenderer>();
+   ren.sprite = poisonBlobSprite;
+   ren.color = slimeCol;
+   ren.sortingLayerID = sLayer;
+   ren.sortingOrder = sOrder;
+
+   PoisonBlobs.Add(new PoisonTrailBlob {
+    OwnerId = pid,
+    Pos = pos,
+    Age = Fix.Zero,
+    Armed = false,
+    VisualGo = go,
+    VisualRen = ren,
+    BaseColor = slimeCol
+   });
+  }
+
+  static void TickPoisonBlobs(SlimeController[] slimes, PlayerHandler ph, Fix dt) {
+   if (PoisonBlobs.Count == 0) return;
+   Fix armTime = (Fix)4L;
+   Fix maxLife = (Fix)13L;
+   float now = Time.realtimeSinceStartup;
+
+   for (int i = PoisonBlobs.Count - 1; i >= 0; i--) {
+    var blob = PoisonBlobs[i];
+    blob.Age += dt;
+    if (blob.Age >= maxLife) {
+     if (blob.VisualGo != null) { try { UObj.Destroy(blob.VisualGo); } catch { } }
+     PoisonBlobs.RemoveAt(i);
+     continue;
+    }
+
+    if (!blob.Armed && blob.Age >= armTime) {
+     blob.Armed = true;
+    }
+
+    // Update client visual tint (subtle harmless -> warning pulse at 3-4s -> vivid neon toxic green/purple once armed!)
+    if (blob.VisualRen != null && blob.VisualGo != null) {
+     float ageF = (float)blob.Age;
+     float fadeOut = ageF > 11.5f ? Mathf.Clamp01((13f - ageF) / 1.5f) : 1f;
+     if (!blob.Armed) {
+      if (ageF > 3.0f) {
+       float warn = 0.5f + 0.5f * Mathf.Sin(now * 20f);
+       Color c = Color.Lerp(blob.BaseColor, new Color(0.72f, 1f, 0.24f, 0.78f), warn);
+       c.a *= fadeOut;
+       blob.VisualRen.color = c;
+      } else {
+       Color c = blob.BaseColor;
+       c.a *= fadeOut;
+       blob.VisualRen.color = c;
+      }
+     } else {
+      float pulse = 0.5f + 0.5f * Mathf.Sin(now * 8f + i * 0.7f);
+      Color c = Color.Lerp(new Color(0.24f, 0.96f, 0.30f, 0.92f), new Color(0.74f, 0.22f, 0.98f, 0.94f), pulse * 0.45f);
+      c.a *= fadeOut;
+      blob.VisualRen.color = c;
+      float sPulse = 1f + 0.10f * pulse;
+      blob.VisualGo.transform.localScale = new Vector3(0.84f * sPulse, 0.84f * sPulse, 1f);
+     }
+    }
+
+    if (!blob.Armed) continue;
+
+    // Lethal ONLY to the blob's own owner (never hurts other players!)
+    var owner = ph.GetPlayer(blob.OwnerId);
+    if (owner == null || !owner.IsAlive) continue;
+    Fix hitRad = (Fix)0.58 * owner.Scale + (Fix)0.24;
+    Fix hitRadSq = hitRad * hitRad;
+
+    for (int s = 0; s < slimes.Length; s++) {
+     var sc = slimes[s];
+     if (sc == null || sc.IsDestroyed || !sc.gameObject.activeInHierarchy || sc.body == null) continue;
+     if (sc.playerNumber != blob.OwnerId) continue;
+     if (PerkRuntime.ActiveDecoySlimes.Contains(sc.GetInstanceID())) continue;
+     if (Vec2.SqrMagnitude(sc.body.position - blob.Pos) <= hitRadSq) {
+      var col = SlimeColF != null ? SlimeColF.GetValue(sc) as PlayerCollision : sc.GetComponent<PlayerCollision>();
+      if (col != null && !col.IsDestroyed && !col.IsInvulnerable) {
+       col.killPlayer(blob.OwnerId, true, false, CauseOfDeath.Other);
+       break;
       }
      }
     }
    }
+  }
+
+  static void EnsureCanonicalIndicatorOffsets(SlimeController sc) {
+   if (canonicalIndicatorOffsets != null) return;
+   canonicalIndicatorOffsets = new Vector3[] {
+    new Vector3(-1.35f, 1.05f, 0f),
+    new Vector3(0f, 1.55f, 0f),
+    new Vector3(1.35f, 1.05f, 0f)
+   };
+   try {
+    var col = SlimeColF != null ? SlimeColF.GetValue(sc) as PlayerCollision : sc.GetComponent<PlayerCollision>();
+    if (col != null && col.reviveEffectPrefab != null && col.reviveEffectPrefab.AbilityReadyIndicators != null) {
+     var prefabs = col.reviveEffectPrefab.AbilityReadyIndicators;
+     for (int i = 0; i < 3 && i < prefabs.Length; i++) {
+      if (prefabs[i] == null) continue;
+      var ft = prefabs[i].GetComponent<FollowTransform>();
+      if (ft != null && FtPosOffsetF != null) {
+       canonicalIndicatorOffsets[i] = (Vector3)FtPosOffsetF.GetValue(ft);
+      }
+     }
+    }
+   } catch { }
+  }
+
+  static void ShufflePlayerDeck(SlimeController sc, int shuffleIndex) {
+   var abilities = SlimeAbilitiesF != null ? SlimeAbilitiesF.GetValue(sc) as List<AbilityMonoBehaviour> : null;
+   if (abilities == null || abilities.Count == 0) return;
+   int pid = sc.playerNumber;
+   int equipped = Math.Min(3, abilities.Count);
+
+   int[] oldMap;
+   if (!ShuffleSlotToButton.TryGetValue(pid, out oldMap) || oldMap == null || oldMap.Length < 3) {
+    oldMap = new int[] { 0, 1, 2 };
+   }
+
+   int seed = (Plugin.Match != null ? Plugin.Match.Seed : 1337) ^
+              ((Plugin.Match != null ? Plugin.Match.Rounds : 0) * 7919) ^
+              (pid * 131) ^ (shuffleIndex * 3571);
+   var rng = new System.Random(seed);
+
+   // Roll a deterministic permutation of all 3 physical buttons {0, 1, 2} that GUARANTEES at least one equipped ability changes buttons!
+   int[] perm = new int[] { 0, 1, 2 };
+   bool changed = false;
+   for (int tries = 0; tries < 12 && !changed; tries++) {
+    perm[0] = 0; perm[1] = 1; perm[2] = 2;
+    for (int i = 2; i > 0; i--) {
+     int j = rng.Next(i + 1);
+     int tmp = perm[i]; perm[i] = perm[j]; perm[j] = tmp;
+    }
+    for (int i = 0; i < equipped; i++) {
+     if (perm[i] != oldMap[i]) { changed = true; break; }
+    }
+   }
+   if (!changed) {
+    // Rotate by +1 mod 3 so even 1 ability ALWAYS moves to a new button!
+    perm[0] = (oldMap[0] + 1) % 3;
+    perm[1] = (oldMap[1] + 1) % 3;
+    perm[2] = (oldMap[2] + 1) % 3;
+   }
+   ShuffleSlotToButton[pid] = perm;
+
+   // Visually move each equipped AbilityReadyIndicator to its new button slot position & trigger flash!
+   var inds = SlimeReadyIndF != null ? SlimeReadyIndF.GetValue(sc) as AbilityReadyIndicator[] : null;
+   if (inds != null && canonicalIndicatorOffsets != null) {
+    for (int i = 0; i < equipped && i < inds.Length; i++) {
+     var ind = inds[i];
+     if (ind == null) continue;
+     var ft = AriFollowF != null ? AriFollowF.GetValue(ind) as FollowTransform : ind.GetComponent<FollowTransform>();
+     if (ft != null && FtPosOffsetF != null) {
+      FtPosOffsetF.SetValue(ft, canonicalIndicatorOffsets[perm[i]]);
+     }
+     ind.ResetAnimation();
+    }
+   }
 
    if (sc.body != null) {
-    AddAlert(new Vector3((float)sc.body.position.x, (float)sc.body.position.y + 2.4f, 0f), "DECK SHUFFLED!", new Color32(198, 92, 255, 255), 1.5f);
+    AddAlert(new Vector3((float)sc.body.position.x, (float)sc.body.position.y + 2.4f, 0f), "DECK SHUFFLED!", new Color32(198, 92, 255, 255), 1.3f);
    }
   }
 
   static void TickProjectileMagnet(SlimeController[] slimes, Fix dt) {
-   // Collect living players who have Projectile Magnet
    var victims = new List<SlimeController>();
    for (int i = 0; i < slimes.Length; i++) {
     var sc = slimes[i];
@@ -437,12 +942,10 @@ namespace BoplDraft {
     if (pp.fixTrans == null || pp.fixTrans.IsDestroyed) continue;
     var go = pp.fixTrans.gameObject;
     if (go == null || !go.activeInHierarchy) continue;
-    // Skip players & static/grounded things
     if (go.GetComponent<SlimeController>() != null || go.GetComponent<PlayerCollision>() != null) continue;
     var body = go.GetComponent<BoplBody>();
     if (body == null || body.IsDestroyed) continue;
 
-    // Identify enemy projectiles / items
     int ownerId = 0;
     var holder = go.GetComponent<IPlayerIdHolder>();
     if (holder != null) ownerId = holder.GetPlayerId();
@@ -520,9 +1023,9 @@ namespace BoplDraft {
     }
     return Color.clear;
    });
-   puffSprite = BuildSprite(32, delegate(float nx, float ny) {
+   puffSprite = BuildSprite(48, delegate(float nx, float ny) {
     float d = Mathf.Sqrt(nx * nx + ny * ny);
-    float a = Mathf.Pow(Mathf.Clamp01(1f - d), 1.6f);
+    float a = Mathf.Pow(Mathf.Clamp01(1f - d), 1.25f);
     return new Color(1f, 1f, 1f, a);
    });
    fakeShotSprite = BuildSprite(32, delegate(float nx, float ny) {
@@ -533,6 +1036,17 @@ namespace BoplDraft {
      return new Color(1f, 0.45f + 0.5f * core, 0.85f, a);
     }
     return Color.clear;
+   });
+   poisonBlobSprite = BuildSprite(48, delegate(float nx, float ny) {
+    float d = Mathf.Sqrt(nx * nx + ny * ny);
+    if (d >= 0.96f) return Color.clear;
+    float edge = Mathf.Clamp01((0.96f - d) / 0.22f);
+    float rim = d > 0.62f ? 0.72f : 1.0f;
+    return new Color(rim, 1f, rim, edge);
+   });
+   beamLineSprite = BuildSprite(16, delegate(float nx, float ny) {
+    float a = Mathf.Pow(Mathf.Clamp01(1f - Mathf.Abs(ny)), 1.4f);
+    return new Color(1f, 1f, 1f, a);
    });
   }
 
@@ -583,7 +1097,6 @@ namespace BoplDraft {
    int baseOrder = baseRen != null ? baseRen.sortingOrder : 5;
    int sortLayer = baseRen != null ? baseRen.sortingLayerID : 0;
 
-   // Stage 1: angry brows; Stage 2: + glowing red eyes; Stage 3+: + devil horns (grow bigger at 4+)
    float hornScale = curseCount >= 4 ? (1.42f + 0.08f * Mathf.Sin(Time.realtimeSinceStartup * 5f)) : 1.25f;
    set.BrowsRen.enabled = visible && curseCount >= 1;
    set.EyesRen.enabled = visible && curseCount >= 2;
@@ -607,25 +1120,29 @@ namespace BoplDraft {
    return r;
   }
 
-  static void SpawnSmokePuffVisual(Vector3 worldPos, Color tint) {
+  static void SpawnSmokePuffVisual(Vector3 worldPos, Color tint, int sortingLayerId = 0, int baseOrder = 20, bool hotEmbers = false) {
    EnsureCosmeticSprites();
-   for (int i = 0; i < 6; i++) {
+   int count = hotEmbers ? 9 : 7;
+   for (int i = 0; i < count; i++) {
+    float frac = (count > 1) ? ((float)i / (count - 1) - 0.5f) : 0f;
     var go = new GameObject("BoplDraftPuff");
-    go.transform.position = worldPos + new Vector3((i - 2.5f) * 0.22f, 0.1f, 0f);
-    float sz = 0.55f + (i % 3) * 0.2f;
-    go.transform.localScale = new Vector3(sz, sz, 1f);
+    go.transform.position = worldPos + new Vector3(frac * 1.4f, 0.15f + (i % 3) * 0.16f, 0f);
+    float startSz = (hotEmbers ? 0.95f : 0.70f) + (i % 3) * 0.25f;
+    go.transform.localScale = new Vector3(startSz, startSz, 1f);
     var r = go.AddComponent<SpriteRenderer>();
     r.sprite = puffSprite;
-    r.color = tint;
-    r.sortingOrder = 40;
+    r.color = hotEmbers && (i % 3 == 0) ? new Color(1f, 0.48f, 0.16f, 0.94f) : tint;
+    r.sortingLayerID = sortingLayerId;
+    r.sortingOrder = Math.Max(baseOrder + 18, 45) + (i % 3);
     var fader = go.AddComponent<TransientVisualFader>();
-    fader.Vel = new Vector3((i - 2.5f) * 1.4f, 1.5f + (i % 2) * 0.9f, 0f);
-    fader.Duration = 0.55f;
+    fader.StartScale = startSz;
+    fader.EndScale = startSz * 1.85f;
+    fader.Vel = new Vector3(frac * 4.2f, 1.8f + (i % 3) * 1.1f, 0f);
+    fader.Duration = hotEmbers ? 0.68f : 0.55f;
    }
   }
 
-  // ==================== CLIENT-SIDE UPDATE (PHANTOM CLONE AI) ====================
-  // Resolves a player's current world position even when SlimeController is deactivated inside Rock, Bow, Roll, Dash, Meteor, Beam, etc.!
+  // ==================== CLIENT-SIDE UPDATE (PHANTOM CLONE AI ON REAL PLATFORMS + REAL WEAPONS) ====================
   static bool TryGetActivePlayerWorldPos(int pid, out Vec2 worldPos, out SlimeController activeSlime) {
    activeSlime = null;
    worldPos = Vec2.zero;
@@ -641,7 +1158,6 @@ namespace BoplDraft {
      }
     }
    }
-   // Player is inside an active Ability transform (Rock/BounceBall, BowTransform, Dash, Roll, Meteor, Beam, Platform, CastSpell, Drill, Throw, SparkShot...)
    var abilities = UObj.FindObjectsOfType<AbilityMonoBehaviour>();
    for (int i = 0; i < abilities.Length; i++) {
     var ab = abilities[i];
@@ -649,23 +1165,11 @@ namespace BoplDraft {
     var holder = ab.GetComponent<IPlayerIdHolder>();
     if (holder == null || holder.GetPlayerId() != pid) continue;
     var pb = ab.GetComponent<PlayerBody>();
-    if (pb != null) {
-     worldPos = pb.position;
-     LastKnownPlayerPos[pid] = worldPos;
-     return true;
-    }
+    if (pb != null) { worldPos = pb.position; LastKnownPlayerPos[pid] = worldPos; return true; }
     var bb = ab.GetComponent<BoplBody>();
-    if (bb != null) {
-     worldPos = bb.position;
-     LastKnownPlayerPos[pid] = worldPos;
-     return true;
-    }
+    if (bb != null) { worldPos = bb.position; LastKnownPlayerPos[pid] = worldPos; return true; }
     var ft = ab.GetComponent<FixTransform>();
-    if (ft != null) {
-     worldPos = ft.position;
-     LastKnownPlayerPos[pid] = worldPos;
-     return true;
-    }
+    if (ft != null) { worldPos = ft.position; LastKnownPlayerPos[pid] = worldPos; return true; }
     Vector3 tp = ab.transform.position;
     worldPos = new Vec2(PerkRuntime.FixFromDouble(tp.x), PerkRuntime.FixFromDouble(tp.y));
     LastKnownPlayerPos[pid] = worldPos;
@@ -711,17 +1215,16 @@ namespace BoplDraft {
     if (phantom != null && !phantom.KilledThisRound) CleanupPhantom();
     return;
    }
-   UpdatePhantomClone(localP, cursedSlime);
+   UpdatePhantomClone(localP, cursedSlime, cursedPos);
   }
 
-  static void UpdatePhantomClone(Player cursedPlayer, SlimeController cursedSlime) {
+  static void UpdatePhantomClone(Player cursedPlayer, SlimeController cursedSlime, Vec2 cursedWorldPos) {
    float dt = Mathf.Min(0.05f, Time.deltaTime);
    if (phantom == null) {
-    SpawnPhantomClone(cursedPlayer, cursedSlime);
+    SpawnPhantomClone(cursedPlayer, cursedSlime, cursedWorldPos);
    }
    if (phantom == null) return;
 
-   // Update active fake visual projectiles even if clone was killed
    UpdateFakeProjectiles(dt);
    if (!phantom.Alive || phantom.Go == null) return;
 
@@ -729,84 +1232,119 @@ namespace BoplDraft {
    phantom.DecisionTimer -= dt;
    phantom.JumpTimer -= dt;
    phantom.ShootTimer -= dt;
+   if (phantom.DetachCooldown > 0f) phantom.DetachCooldown -= dt;
+   if (phantom.LungeTimer > 0f) phantom.LungeTimer -= dt;
 
-   // Read real arena platforms read-only so the hallucination walks & hops naturally and never dies by itself!
    var plats = UObj.FindObjectsOfType<StickyRoundedRectangle>();
-   Vector2 myPos = phantom.Pos;
+   Vector2 surfaceNormal = Vector2.up;
+   Fix cloneRad = (Fix)0.82;
 
-   // Apply gentle gravity
-   phantom.Vel.y -= 28f * dt;
-   Vector2 nextPos = myPos + phantom.Vel * dt;
-   bool landed = false;
-
-   // Simple read-only platform top support
-   for (int i = 0; i < plats.Length; i++) {
-    var plat = plats[i];
-    if (plat == null || plat.IsDestroyed || !plat.gameObject.activeInHierarchy) continue;
-    var gb = plat.GetGroundBody();
-    if (gb == null || gb.IsDestroyed) continue;
-    var rr = plat.rr;
-    if (rr == null) continue;
-    Vector2 pCenter = new Vector2((float)gb.position.x, (float)gb.position.y);
-    Vec2 ext = rr.CalcExtents();
-    float halfW = (float)ext.x + 0.6f;
-    float halfH = (float)ext.y + 0.65f;
-    float topY = pCenter.y + halfH;
-    if (Mathf.Abs(nextPos.x - pCenter.x) <= halfW && myPos.y >= topY - 0.8f && nextPos.y <= topY && phantom.Vel.y <= 0.5f) {
-     nextPos.y = topY;
-     phantom.Vel.y = 0f;
-     landed = true;
-     break;
-    }
+   if (phantom.DecisionTimer <= 0f) {
+    phantom.DecisionTimer = 0.75f + (float)clientRng.NextDouble() * 1.45f;
+    phantom.MoveDir = clientRng.Next(4) == 0 ? 0f : (clientRng.Next(2) == 0 ? -1f : 1f);
    }
-   phantom.Grounded = landed;
 
-   // Cannot die by itself: if falling near water or arena edges, immediately leap safely back toward a platform!
-   float waterY = SceneBounds.WaterHeight > (Fix)(-200L) ? (float)SceneBounds.WaterHeight : -13f;
-   if (nextPos.y < waterY + 2.6f || Mathf.Abs(nextPos.x) > 28f || nextPos.y > 22f) {
-    Vector2 safeTarget = FindSafePlatformPoint(plats, myPos);
-    Vector2 dir = (safeTarget - nextPos).normalized;
-    phantom.Vel = new Vector2(dir.x * 11f, Mathf.Max(14f, dir.y * 14f + 8f));
-    nextPos.y = Mathf.Max(nextPos.y, waterY + 2.2f);
-    nextPos.x = Mathf.Clamp(nextPos.x, -27f, 27f);
-    phantom.MoveDir = safeTarget.x >= nextPos.x ? 1f : -1f;
+   // Walk smoothly along real StickyRoundedRectangle surfaces (hugging tops, sides, moving platforms!)
+   if (phantom.Grounded && phantom.AttachedPlat != null && !phantom.AttachedPlat.IsDestroyed && phantom.AttachedPlat.gameObject.activeInHierarchy) {
+    Fix circum = phantom.AttachedPlat.Circumference() + cloneRad * Fix.PiTimes2;
+    if (circum > (Fix)0.5) {
+     float walkSpeed = phantom.LungeTimer > 0f ? 19f : 10.5f;
+     float deltaNorm = (phantom.MoveDir * walkSpeed * dt) / (float)circum;
+     double lp = (double)phantom.LocalPlatPos + deltaNorm;
+     lp = lp - Math.Floor(lp);
+     phantom.LocalPlatPos = PerkRuntime.FixFromDouble(lp);
+    }
+    Vec2 wp = phantom.AttachedPlat.PositionFromLocalPlayerPos(phantom.LocalPlatPos, cloneRad);
+    Vec2 wn = phantom.AttachedPlat.currentNormal(wp);
+    phantom.Pos = new Vector2((float)wp.x, (float)wp.y);
+    if (Vec2.SqrMagnitude(wn) > (Fix)0.01) surfaceNormal = new Vector2((float)wn.x, (float)wn.y).normalized;
+
+    // Hop cleanly off platform to another platform (or back upright if wrapping upside-down near water!)
+    float waterY = SceneBounds.WaterHeight > (Fix)(-200L) ? (float)SceneBounds.WaterHeight : -13f;
+    bool nearDanger = phantom.Pos.y < waterY + 3.2f && surfaceNormal.y < -0.25f;
+    if (nearDanger || phantom.JumpTimer <= 0f) {
+     phantom.JumpTimer = 1.1f + (float)clientRng.NextDouble() * 2.0f;
+     phantom.Grounded = false;
+     phantom.AttachedPlat = null;
+     phantom.DetachCooldown = 0.22f;
+     Vector2 targetPlat = FindSafePlatformPoint(plats, phantom.Pos, false, true);
+     Vector2 toPlat = (targetPlat - phantom.Pos);
+     Vector2 tang = new Vector2(surfaceNormal.y, -surfaceNormal.x);
+     if (nearDanger) {
+      phantom.Vel = new Vector2(Mathf.Clamp(toPlat.x * 0.9f, -11f, 11f), 16.5f);
+     } else {
+      phantom.Vel = surfaceNormal * (14.5f + (float)clientRng.NextDouble() * 3.5f) + tang * (phantom.MoveDir * 9.5f);
+      if (phantom.Vel.y < 6f) phantom.Vel.y = 12f;
+     }
+    }
    } else {
-    if (phantom.DecisionTimer <= 0f) {
-     phantom.DecisionTimer = 0.65f + (float)clientRng.NextDouble() * 1.4f;
-     phantom.MoveDir = clientRng.Next(3) == 0 ? 0f : (clientRng.Next(2) == 0 ? -1f : 1f);
+    phantom.Grounded = false;
+    phantom.AttachedPlat = null;
+    phantom.Vel.y -= 28f * dt;
+    phantom.Pos += phantom.Vel * dt;
+
+    // Attach to any real platform when touching its perimeter!
+    if (phantom.DetachCooldown <= 0f) {
+     Vec2 pFix = new Vec2(PerkRuntime.FixFromDouble(phantom.Pos.x), PerkRuntime.FixFromDouble(phantom.Pos.y));
+     for (int i = 0; i < plats.Length; i++) {
+      var plat = plats[i];
+      if (plat == null || plat.IsDestroyed || !plat.gameObject.activeInHierarchy) continue;
+      Vec2 closest = plat.GetClosestPoint(pFix);
+      Fix distSq = Vec2.SqrMagnitude(pFix - closest);
+      if (distSq <= (Fix)1.05) {
+       phantom.AttachedPlat = plat;
+       phantom.LocalPlatPos = plat.LocalPlayerPosFromPos(pFix, cloneRad);
+       Vec2 snapped = plat.PositionFromLocalPlayerPos(phantom.LocalPlatPos, cloneRad);
+       phantom.Pos = new Vector2((float)snapped.x, (float)snapped.y);
+       phantom.Vel = Vector2.zero;
+       phantom.Grounded = true;
+       Vec2 wn = plat.currentNormal(snapped);
+       if (Vec2.SqrMagnitude(wn) > (Fix)0.01) surfaceNormal = new Vector2((float)wn.x, (float)wn.y).normalized;
+       break;
+      }
+     }
     }
-    phantom.Vel.x = Mathf.Lerp(phantom.Vel.x, phantom.MoveDir * 9.5f, dt * 6f);
-    if (phantom.Grounded && phantom.JumpTimer <= 0f) {
-     phantom.JumpTimer = 0.9f + (float)clientRng.NextDouble() * 1.7f;
-     phantom.Vel.y = 13.5f + (float)clientRng.NextDouble() * 4.5f;
+
+    // Never dies by itself: safely leap back toward a real platform if approaching water or stage edges
+    float waterY = SceneBounds.WaterHeight > (Fix)(-200L) ? (float)SceneBounds.WaterHeight : -13f;
+    if (!phantom.Grounded && (phantom.Pos.y < waterY + 2.5f || Mathf.Abs(phantom.Pos.x) > 27f || phantom.Pos.y > 22f)) {
+     Vector2 safeTarget = FindSafePlatformPoint(plats, phantom.Pos, false, false);
+     Vector2 dir = (safeTarget - phantom.Pos).normalized;
+     phantom.Vel = new Vector2(dir.x * 12.5f, Mathf.Max(15f, dir.y * 15f + 8f));
+     phantom.Pos.y = Mathf.Max(phantom.Pos.y, waterY + 2.2f);
+     phantom.Pos.x = Mathf.Clamp(phantom.Pos.x, -26f, 26f);
+     phantom.MoveDir = safeTarget.x >= phantom.Pos.x ? 1f : -1f;
     }
    }
 
-   phantom.Pos = nextPos;
-   phantom.Go.transform.position = new Vector3(nextPos.x, nextPos.y, 0f);
-   float squash = phantom.Grounded ? (1f + 0.06f * Mathf.Sin(phantom.AnimPhase * 10f)) : 1.08f;
+   phantom.Go.transform.position = new Vector3(phantom.Pos.x, phantom.Pos.y, 0f);
+   float targetAngle = phantom.Grounded ? (Mathf.Atan2(surfaceNormal.y, surfaceNormal.x) * Mathf.Rad2Deg - 90f) : 0f;
+   Quaternion targetRot = Quaternion.Euler(0f, 0f, targetAngle);
+   phantom.Go.transform.rotation = Quaternion.Slerp(phantom.Go.transform.rotation, targetRot, Mathf.Clamp01(dt * 16f));
+
+   float squash = phantom.Grounded ? (1f + 0.055f * Mathf.Sin(phantom.AnimPhase * 11f)) : 1.07f;
    float faceX = phantom.MoveDir < -0.05f ? -1f : 1f;
-   phantom.Go.transform.localScale = new Vector3(faceX * (2f - squash) * 1.05f, squash * 1.05f, 1f);
+   phantom.Go.transform.localScale = new Vector3(faceX * (2f - squash) * 1.04f, squash * 1.04f, 1f);
 
-   // Shoot purely visual fake shots randomly toward/near the cursed player to bait them!
+   // Shoot real-looking visual weapons matching the imitated player's actual equipped weapons!
    if (phantom.ShootTimer <= 0f) {
-    phantom.ShootTimer = 1.5f + (float)clientRng.NextDouble() * 1.8f;
-    FireFakeShotFromPhantom(cursedSlime);
+    phantom.ShootTimer = 1.65f + (float)clientRng.NextDouble() * 1.9f;
+    FireRealLookingWeaponVisual(cursedWorldPos);
    }
 
-   // Check if the cursed player kills the phantom clone (read-only distance check, zero simulation impact!)
-   if (CheckCursedPlayerHitPhantom(cursedPlayer.Id, cursedSlime, nextPos)) {
+   // Check if the cursed player kills the phantom clone (read-only check, zero simulation impact!)
+   if (CheckCursedPlayerHitPhantom(cursedPlayer.Id, cursedSlime, phantom.Pos)) {
     phantom.Alive = false;
     phantom.KilledThisRound = true;
     UObj.Destroy(phantom.Go);
     phantom.Go = null;
-    SpawnSmokePuffVisual(new Vector3(nextPos.x, nextPos.y, 0f), new Color32(198, 92, 255, 255));
-    AddAlert(new Vector3(nextPos.x, nextPos.y + 1.5f, 0f), "PHANTOM DISPELLED!", new Color32(198, 92, 255, 255), 1.6f);
+    SpawnSmokePuffVisual(new Vector3(phantom.Pos.x, phantom.Pos.y, 0f), new Color32(198, 92, 255, 255), phantom.SortingLayerId, phantom.SortingOrder, false);
+    AddAlert(new Vector3(phantom.Pos.x, phantom.Pos.y + 1.5f, 0f), "PHANTOM DISPELLED!", new Color32(198, 92, 255, 255), 1.6f);
     try { AudioManager.Get().Play("death"); } catch { }
    }
   }
 
-  static void SpawnPhantomClone(Player cursedPlayer, SlimeController cursedSlime) {
+  static void SpawnPhantomClone(Player cursedPlayer, SlimeController cursedSlime, Vec2 cursedWorldPos) {
    var ph = PlayerHandler.Get();
    if (ph == null) return;
    var allSlimes = UObj.FindObjectsOfType<SlimeController>();
@@ -820,16 +1358,22 @@ namespace BoplDraft {
    if (template == null) return;
 
    var plats = UObj.FindObjectsOfType<StickyRoundedRectangle>();
-   Vector2 cursedPos = cursedSlime.body != null ? new Vector2((float)cursedSlime.body.position.x, (float)cursedSlime.body.position.y) : Vector2.zero;
-   Vector2 spawnPos = FindSafePlatformPoint(plats, cursedPos, true);
+   Vector2 cursedPos = new Vector2((float)cursedWorldPos.x, (float)cursedWorldPos.y);
+   StickyRoundedRectangle startPlat;
+   Vector2 spawnPos = FindSafePlatformAndPoint(plats, cursedPos, true, out startPlat);
 
    phantom = new PhantomCloneState();
    phantom.ImitatedPlayerId = template.playerNumber;
    phantom.Alive = true;
    phantom.Pos = spawnPos;
-   phantom.DecisionTimer = 0.5f;
-   phantom.JumpTimer = 1.0f;
-   phantom.ShootTimer = 1.8f;
+   phantom.AttachedPlat = startPlat;
+   if (startPlat != null) {
+    phantom.LocalPlatPos = startPlat.LocalPlayerPosFromPos(new Vec2(PerkRuntime.FixFromDouble(spawnPos.x), PerkRuntime.FixFromDouble(spawnPos.y)), (Fix)0.82);
+    phantom.Grounded = true;
+   }
+   phantom.DecisionTimer = 0.6f;
+   phantom.JumpTimer = 1.3f;
+   phantom.ShootTimer = 1.9f;
 
    var go = new GameObject("BoplDraftPhantomClone");
    go.transform.position = new Vector3(spawnPos.x, spawnPos.y, 0f);
@@ -841,56 +1385,161 @@ namespace BoplDraft {
     ren.color = tRen.color;
     ren.sortingLayerID = tRen.sortingLayerID;
     ren.sortingOrder = tRen.sortingOrder;
+    phantom.SortingLayerId = tRen.sortingLayerID;
+    phantom.SortingOrder = tRen.sortingOrder;
    }
    phantom.Go = go;
    phantom.Ren = ren;
   }
 
-  static Vector2 FindSafePlatformPoint(StickyRoundedRectangle[] plats, Vector2 refPos, bool preferFar = false) {
+  static Vector2 FindSafePlatformPoint(StickyRoundedRectangle[] plats, Vector2 refPos, bool preferFar, bool excludeCurrent) {
+   StickyRoundedRectangle dummy;
+   return FindSafePlatformAndPoint(plats, refPos, preferFar, out dummy, excludeCurrent ? phantom.AttachedPlat : null);
+  }
+
+  static Vector2 FindSafePlatformAndPoint(StickyRoundedRectangle[] plats, Vector2 refPos, bool preferFar, out StickyRoundedRectangle chosenPlat, StickyRoundedRectangle exclude = null) {
+   chosenPlat = null;
    Vector2 best = new Vector2(0f, 3f);
    float bestScore = preferFar ? -1f : float.MaxValue;
    for (int i = 0; i < plats.Length; i++) {
     var plat = plats[i];
-    if (plat == null || plat.IsDestroyed || !plat.gameObject.activeInHierarchy) continue;
+    if (plat == null || plat.IsDestroyed || !plat.gameObject.activeInHierarchy || plat == exclude) continue;
     var gb = plat.GetGroundBody();
     if (gb == null || gb.IsDestroyed || plat.rr == null) continue;
     Vec2 ext = plat.rr.CalcExtents();
-    Vector2 pt = new Vector2((float)gb.position.x, (float)gb.position.y + (float)ext.y + 0.9f);
+    Vector2 pt = new Vector2((float)gb.position.x, (float)gb.position.y + (float)ext.y + 0.85f);
     if (Mathf.Abs(pt.x) > 24f || pt.y < -10f) continue;
     float d = Vector2.SqrMagnitude(pt - refPos);
     if (preferFar ? (d > bestScore) : (d < bestScore)) {
      bestScore = d;
      best = pt;
+     chosenPlat = plat;
     }
    }
    return best;
   }
 
-  static void FireFakeShotFromPhantom(SlimeController cursedSlime) {
+  static Sprite ResolveRealProjectileSprite(string wepName, out Color tint, out float scale) {
+   tint = Color.white;
+   scale = 1.0f;
+   NamedSprite ns;
+   if (!String.IsNullOrEmpty(wepName) && Plugin.Native.TryGetValue(wepName, out ns)) {
+    var go = ns.associatedGameObject;
+    if (go != null) {
+     var bow = go.GetComponent<BowTransform>();
+     if (bow != null && BowArrowF != null) {
+      var arr = BowArrowF.GetValue(bow) as BoplBody;
+      var sr = arr != null ? arr.GetComponentInChildren<SpriteRenderer>(true) : null;
+      if (sr != null && sr.sprite != null) { tint = sr.color; scale = 1.0f; return sr.sprite; }
+     }
+     var ti = go.GetComponent<ThrowItem2>();
+     if (ti != null && ThrowItemPrefabF != null) {
+      var item = ThrowItemPrefabF.GetValue(ti) as BoplBody;
+      var sr = item != null ? item.GetComponentInChildren<SpriteRenderer>(true) : null;
+      if (sr != null && sr.sprite != null) { tint = sr.color; scale = 1.0f; return sr.sprite; }
+     }
+     var sp = go.GetComponent<SparkShot>();
+     if (sp != null && SparkPrefabF != null) {
+      var mis = SparkPrefabF.GetValue(sp) as BoplBody;
+      var sr = mis != null ? mis.GetComponentInChildren<SpriteRenderer>(true) : null;
+      if (sr != null && sr.sprite != null) { tint = sr.color; scale = 1.0f; return sr.sprite; }
+     }
+    }
+    if (ns.sprite != null) {
+     tint = Color.white;
+     scale = 0.55f;
+     return ns.sprite;
+    }
+   }
    EnsureCosmeticSprites();
-   Vector2 target = cursedSlime != null && cursedSlime.body != null
-    ? new Vector2((float)cursedSlime.body.position.x, (float)cursedSlime.body.position.y)
-    : (phantom.Pos + new Vector2(phantom.MoveDir * 10f, 0f));
+   tint = new Color(1f, 0.42f, 0.25f, 0.95f);
+   scale = 0.85f;
+   return fakeShotSprite;
+  }
+
+  static void FireRealLookingWeaponVisual(Vec2 cursedWorldPos) {
+   EnsureCosmeticSprites();
+   string wep = "Bow";
+   Build ib = PerkRuntime.EffectiveBuild(phantom.ImitatedPlayerId);
+   if (ib != null && ib.Weapons.Count > 0) {
+    wep = ib.Weapons[phantom.WeaponCycleIdx % ib.Weapons.Count];
+    phantom.WeaponCycleIdx++;
+   }
+
+   Vector2 target = new Vector2((float)cursedWorldPos.x, (float)cursedWorldPos.y);
    Vector2 dir = (target - phantom.Pos).normalized;
-   float jitter = ((float)clientRng.NextDouble() - 0.5f) * 0.45f;
+   if (dir.sqrMagnitude < 0.01f) dir = new Vector2(phantom.MoveDir >= 0 ? 1f : -1f, 0f);
+   float jitter = ((float)clientRng.NextDouble() - 0.5f) * 0.28f;
    float cs = Mathf.Cos(jitter), sn = Mathf.Sin(jitter);
    dir = new Vector2(dir.x * cs - dir.y * sn, dir.x * sn + dir.y * cs);
-   float speed = 17f + (float)clientRng.NextDouble() * 8f;
 
-   var go = new GameObject("BoplDraftFakeShot");
-   go.transform.position = new Vector3(phantom.Pos.x + dir.x * 0.9f, phantom.Pos.y + dir.y * 0.9f, 0f);
-   go.transform.rotation = Quaternion.Euler(0f, 0f, Mathf.Atan2(dir.y, dir.x) * Mathf.Rad2Deg);
-   go.transform.localScale = new Vector3(0.9f, 0.55f, 1f);
-   var r = go.AddComponent<SpriteRenderer>();
-   r.sprite = fakeShotSprite;
-   r.color = new Color(1f, 0.42f, 0.25f, 0.95f);
-   r.sortingOrder = 35;
+   // Ray / Beam weapons: fire a realistic colored visual beam/ray from the phantom toward the cursed player!
+   if (wep == "Beam" || wep == "Blink Gun" || wep == "Growth Ray" || wep == "Shrink Ray" || wep == "Magnet Gun" || wep == "Duplicator") {
+    Color rayCol = new Color(1f, 0.24f, 0.30f, 0.92f);
+    if (wep == "Blink Gun") rayCol = new Color(0.95f, 0.42f, 1f, 0.90f);
+    else if (wep == "Growth Ray") rayCol = new Color(0.28f, 1f, 0.45f, 0.90f);
+    else if (wep == "Shrink Ray") rayCol = new Color(0.30f, 0.78f, 1f, 0.90f);
+    else if (wep == "Magnet Gun") rayCol = new Color(1f, 0.72f, 0.24f, 0.88f);
+    else if (wep == "Duplicator") rayCol = new Color(0.50f, 0.95f, 1f, 0.90f);
+
+    float rayLen = wep == "Beam" ? 28f : 22f;
+    float thickness = wep == "Beam" ? 0.55f : 0.24f;
+    var go = new GameObject("BoplDraftFakeRay");
+    Vector2 mid = phantom.Pos + dir * (rayLen * 0.5f + 0.8f);
+    go.transform.position = new Vector3(mid.x, mid.y, 0f);
+    go.transform.rotation = Quaternion.Euler(0f, 0f, Mathf.Atan2(dir.y, dir.x) * Mathf.Rad2Deg);
+    go.transform.localScale = new Vector3(rayLen * 0.5f, thickness, 1f);
+    var r = go.AddComponent<SpriteRenderer>();
+    r.sprite = beamLineSprite;
+    r.color = rayCol;
+    r.sortingLayerID = phantom.SortingLayerId;
+    r.sortingOrder = phantom.SortingOrder + 5;
+    phantom.FakeShots.Add(new FakeProjectileVisual {
+     Go = go, Vel = Vector2.zero, Life = wep == "Beam" ? 0.55f : 0.30f, MaxLife = wep == "Beam" ? 0.55f : 0.30f,
+     AffectedByGravity = false, IsBeam = true, Ren = r
+    });
+    return;
+   }
+
+   // Mobility / melee weapons (Dash / Roll / Rock / Meteor): perform a fast lunge burst!
+   if (wep == "Dash" || wep == "Roll" || wep == "Rock" || wep == "Meteor") {
+    phantom.LungeTimer = 0.45f;
+    if (!phantom.Grounded) {
+     phantom.Vel = dir * 19f;
+    } else {
+     phantom.MoveDir = dir.x >= 0 ? 1f : -1f;
+    }
+    SpawnSmokePuffVisual(new Vector3(phantom.Pos.x, phantom.Pos.y, 0f), new Color(1f, 1f, 1f, 0.65f), phantom.SortingLayerId, phantom.SortingOrder, false);
+    return;
+   }
+
+   // Projectile weapons (Bow, Grenade, Smoke, Missile, Mine, Throw, Grappling Hook, etc.): spawn real sprite replica!
+   Color tint;
+   float scale;
+   Sprite spr = ResolveRealProjectileSprite(wep, out tint, out scale);
+   bool hasGrav = wep == "Bow" || wep == "Grenade" || wep == "Smoke" || wep == "Throw" || wep == "Mine";
+   float speed = wep == "Bow" ? 28f : (wep == "Missile" ? 20f : (wep == "Grenade" || wep == "Smoke" ? 17f : 19f));
+   if (hasGrav) dir = (dir + new Vector2(0f, 0.22f)).normalized;
+
+   var pgo = new GameObject("BoplDraftFakeShot");
+   pgo.transform.position = new Vector3(phantom.Pos.x + dir.x * 0.95f, phantom.Pos.y + dir.y * 0.95f, 0f);
+   pgo.transform.rotation = Quaternion.Euler(0f, 0f, Mathf.Atan2(dir.y, dir.x) * Mathf.Rad2Deg);
+   pgo.transform.localScale = new Vector3(scale, scale, 1f);
+   var pr = pgo.AddComponent<SpriteRenderer>();
+   pr.sprite = spr;
+   pr.color = tint;
+   pr.sortingLayerID = phantom.SortingLayerId;
+   pr.sortingOrder = phantom.SortingOrder + 6;
 
    phantom.FakeShots.Add(new FakeProjectileVisual {
-    Go = go,
+    Go = pgo,
     Vel = dir * speed,
     Life = 2.2f,
-    AffectedByGravity = clientRng.Next(2) == 0
+    MaxLife = 2.2f,
+    AffectedByGravity = hasGrav,
+    SpinSpeed = (wep == "Grenade" || wep == "Smoke" || wep == "Mine" || wep == "Throw") ? 360f : 0f,
+    IsBeam = false,
+    Ren = pr
    });
   }
 
@@ -903,14 +1552,25 @@ namespace BoplDraft {
      phantom.FakeShots.RemoveAt(i);
      continue;
     }
-    if (fs.AffectedByGravity) fs.Vel.y -= 18f * dt;
+    if (fs.IsBeam) {
+     if (fs.Ren != null) {
+      Color c = fs.Ren.color;
+      c.a = Mathf.Clamp01(fs.Life / Mathf.Max(0.05f, fs.MaxLife));
+      fs.Ren.color = c;
+     }
+     continue;
+    }
+    if (fs.AffectedByGravity) fs.Vel.y -= 20f * dt;
     fs.Go.transform.position += new Vector3(fs.Vel.x * dt, fs.Vel.y * dt, 0f);
-    fs.Go.transform.rotation = Quaternion.Euler(0f, 0f, Mathf.Atan2(fs.Vel.y, fs.Vel.x) * Mathf.Rad2Deg);
+    if (fs.SpinSpeed != 0f) {
+     fs.Go.transform.Rotate(0f, 0f, fs.SpinSpeed * dt);
+    } else if (fs.Vel.sqrMagnitude > 0.1f) {
+     fs.Go.transform.rotation = Quaternion.Euler(0f, 0f, Mathf.Atan2(fs.Vel.y, fs.Vel.x) * Mathf.Rad2Deg);
+    }
    }
   }
 
   static bool CheckCursedPlayerHitPhantom(int cursedPid, SlimeController cursedSlime, Vector2 clonePos) {
-   // 1. Check cursed player's own active offensive ability (Dash/Roll/Rock/Meteor/Drill/etc.) near clone
    if (cursedSlime != null && cursedSlime.body != null) {
     bool inAb = SlimeIsInAbF != null && (bool)SlimeIsInAbF.GetValue(cursedSlime);
     if (inAb) {
@@ -918,7 +1578,6 @@ namespace BoplDraft {
      if (Vector2.SqrMagnitude(cp - clonePos) < 4.5f) return true;
     }
    }
-   // 2. Check cursed player's active projectiles / items
    var dp = DetPhysics.Get();
    if (dp != null && dp.circles != null) {
     int len = dp.circles.Length;
@@ -934,7 +1593,6 @@ namespace BoplDraft {
      if (Vector2.SqrMagnitude(p - clonePos) < 3.2f) return true;
     }
    }
-   // 3. Check active explosions near clone
    var exps = UObj.FindObjectsOfType<Explosion>();
    for (int i = 0; i < exps.Length; i++) {
     var ex = exps[i];
@@ -945,7 +1603,7 @@ namespace BoplDraft {
    return false;
   }
 
-  // ==================== IN-GAME OVERLAYS (ECHOLOCATION, FLASHLIGHT, OPEN BOOK, TICKING FUSE) ====================
+  // ==================== IN-GAME OVERLAYS (ECHOLOCATION, FLASHLIGHT, OPEN BOOK, TICKING FUSE, SIMON SAYS, SHUFFLE BADGES) ====================
   static void EnsureHudTextures() {
    if (whiteTex != null) return;
    whiteTex = Texture2D.whiteTexture;
@@ -963,6 +1621,21 @@ namespace BoplDraft {
     }
    }
    dotTex.SetPixels(dpx); dotTex.Apply();
+
+   const int rn = 64;
+   ringTex = new Texture2D(rn, rn, TextureFormat.RGBA32, false);
+   var rpx = new Color[rn * rn];
+   for (int y = 0; y < rn; y++) {
+    float ny = ((y + 0.5f) / rn) * 2f - 1f;
+    for (int x = 0; x < rn; x++) {
+     float nx = ((x + 0.5f) / rn) * 2f - 1f;
+     float d = Mathf.Sqrt(nx * nx + ny * ny);
+     float ringDist = Mathf.Abs(d - 0.80f);
+     float a = Mathf.Clamp01((0.15f - ringDist) / 0.06f);
+     rpx[y * rn + x] = new Color(1f, 1f, 1f, a);
+    }
+   }
+   ringTex.SetPixels(rpx); ringTex.Apply();
 
    const int bn = 32;
    bombTex = new Texture2D(bn, bn, TextureFormat.RGBA32, false);
@@ -1014,7 +1687,6 @@ namespace BoplDraft {
    EnsureHudTextures();
 
    // 1. Client-sided Vision Curses (Echolocation takes priority over Tunnel Vision if both active)
-   // Uses TryGetActivePlayerWorldPos so vision curses NEVER turn off during Rock, Bow, Dash, Roll, Meteor, or charging!
    SlimeController echoSlime;
    Vec2 echoPos;
    var echoPlayer = GetLocalCursedPlayer("neg_echolocation", out echoSlime, out echoPos);
@@ -1029,7 +1701,7 @@ namespace BoplDraft {
     }
    }
 
-   // 2. Shared In-Game Visual Curses (Open Book laser + cooldowns, Ticking Fuse bomb, Floating Alerts)
+   // 2. Shared In-Game Visual Curses (Open Book laser + cooldowns, Ticking Fuse bomb, Simon Says circle, Shuffle badges, Floating Alerts)
    RenderSharedCurseHuds(cam);
   }
 
@@ -1046,10 +1718,8 @@ namespace BoplDraft {
    EchoRevealCircles.Clear();
    int pid = player.Id;
    float selfScale = Mathf.Clamp((float)player.Scale, 0.7f, 2.4f);
-   // Own character + active ability transform clearly visible!
    AddRevealWorldPoint(cam, aspect, new Vector3((float)origin.x, (float)origin.y, 0f), 0.088f * selfScale);
 
-   // Own active abilities / projectiles / deployed objects clearly visible!
    var dp = DetPhysics.Get();
    if (dp != null && dp.circles != null) {
     int len = dp.circles.Length;
@@ -1079,7 +1749,6 @@ namespace BoplDraft {
    float now = Time.realtimeSinceStartup;
    var dp = DetPhysics.Get();
 
-   // Cast 180 full 360-degree radial rays starting from player center (skipping ONLY own collider!) so terrain underneath & distant objects are ALWAYS crystal clear!
    if (dp != null && now - lastSonarScanTime >= 0.028f) {
     lastSonarScanTime = now;
     sonarAngleOffset += 0.014f;
@@ -1105,7 +1774,6 @@ namespace BoplDraft {
       if (rh.nearDist <= (Fix)0.02 || rh.nearDist >= bestDist) continue;
       var go = rh.pp.fixTrans.gameObject;
       if (go != null) {
-       // Skip own character / own active ability collider so rays exit cleanly in all 360 degrees!
        var holder = go.GetComponent<IPlayerIdHolder>();
        if (holder != null && holder.GetPlayerId() == player.Id &&
            (go.GetComponent<SlimeController>() != null || go.GetComponent<PlayerCollision>() != null || go.GetComponent<AbilityMonoBehaviour>() != null)) {
@@ -1117,7 +1785,6 @@ namespace BoplDraft {
       hasHit = true;
      }
 
-     // Intersect horizontal water surface so you see the water line in 360 degrees
      float waterT = float.MaxValue;
      if (sy < -0.015f && (float)origin.y > waterY) {
       waterT = (waterY - (float)origin.y) / sy;
@@ -1126,7 +1793,6 @@ namespace BoplDraft {
 
      float hitT = hasHit ? (float)bestDist : float.MaxValue;
 
-     // Also ray-check client-side Phantom Clone if active!
      if (phantom != null && phantom.Alive) {
       Vector2 toPh = phantom.Pos - new Vector2((float)origin.x, (float)origin.y);
       float proj = toPh.x * cx + toPh.y * sy;
@@ -1152,19 +1818,18 @@ namespace BoplDraft {
        Size = 8.5f
       });
      } else if (hasHit) {
-      // Scale dot size slightly UP with distance so far terrain, enemies, and projectiles remain super crisp & easy to read!
       float distBoost = Mathf.Lerp(0f, 3.5f, Mathf.Clamp01(hitT / 38f));
-      Color blipCol = new Color32(88, 248, 255, 255); // terrain = vivid cyan
+      Color blipCol = new Color32(88, 248, 255, 255);
       float sz = 8.0f + distBoost;
       var go = bestHit.pp.fixTrans.gameObject;
       if (go != null) {
        if (go.GetComponent<SlimeController>() != null || go.GetComponent<PlayerCollision>() != null) {
-        blipCol = new Color32(255, 68, 118, 255); // enemy player = vivid crimson
+        blipCol = new Color32(255, 68, 118, 255);
         sz = 11.0f + distBoost;
        } else if (go.GetComponent<Projectile>() != null || go.GetComponent<GrenadeExplode>() != null ||
         go.GetComponent<Arrow>() != null || go.GetComponent<Mine>() != null || go.GetComponent<Missile>() != null ||
         go.GetComponent<BlackHole>() != null || go.GetComponent<SpikeAttack>() != null) {
-        blipCol = new Color32(255, 224, 84, 255); // projectiles & hazards = vivid gold
+        blipCol = new Color32(255, 224, 84, 255);
         sz = 10.0f + distBoost;
        }
       }
@@ -1182,7 +1847,6 @@ namespace BoplDraft {
     if (SonarBlips.Count > 2400) SonarBlips.RemoveRange(0, SonarBlips.Count - 2400);
    }
 
-   // Build dynamic pitch-black mask with clear cutouts over yourself & your own abilities so you see them normally!
    float aspect = (float)Screen.width / Mathf.Max(1f, Screen.height);
    if (echoMaskLastFrame != Time.frameCount) {
     echoMaskLastFrame = Time.frameCount;
@@ -1218,7 +1882,6 @@ namespace BoplDraft {
    GUI.color = Color.white;
    GUI.DrawTexture(new Rect(0, 0, Screen.width, Screen.height), echoMaskTex);
 
-   // Subtle expanding sonar pulse ring around player
    Vector3 pSp = cam.WorldToScreenPoint(new Vector3((float)origin.x, (float)origin.y, 0f));
    float pGuiX = pSp.x;
    float pGuiY = Screen.height - pSp.y;
@@ -1227,7 +1890,6 @@ namespace BoplDraft {
    GUI.color = new Color(0.32f, 0.88f, 1f, (1f - pulseT) * 0.11f);
    GUI.DrawTexture(new Rect(pGuiX - pulseR, pGuiY - pulseR, pulseR * 2f, pulseR * 2f), dotTex);
 
-   // Draw all 360-degree sonar intersection blips brightly (outer glow + crisp white-hot core for distant readability)
    for (int i = 0; i < SonarBlips.Count; i++) {
     var bl = SonarBlips[i];
     float age = (now - bl.BornAt) / 0.46f;
@@ -1297,7 +1959,6 @@ namespace BoplDraft {
        }
       }
       float vis = Mathf.Max(haloVis, coneVis);
-      // 100% opaque pitch black (alpha 255) outside the cone!
       byte alpha = (byte)Mathf.Clamp((int)((1f - vis) * 255f), 0, 255);
       flashlightPixels[row + x] = new Color32(0, 0, 0, alpha);
      }
@@ -1332,7 +1993,7 @@ namespace BoplDraft {
     float hx = headSp.x;
     float hy = Screen.height - headSp.y;
 
-    // A. Open Book: bright permanent aim laser + floating exact ability cooldowns above head!
+    // A. Open Book: thinner, less-bright aim laser + floating exact ability cooldowns above head!
     if (PerkRuntime.Has(pid, "neg_open_book")) {
      Vec2 aim = player.AimVector();
      if (Vec2.SqrMagnitude(aim) > (Fix)0.01) {
@@ -1350,7 +2011,6 @@ namespace BoplDraft {
       DrawScreenLaser(new Vector2(p0.x, Screen.height - p0.y), new Vector2(p1.x, Screen.height - p1.y));
      }
 
-     // Exact ability cooldown pills floating above head
      var abilities = SlimeAbilitiesF != null ? SlimeAbilitiesF.GetValue(sc) as List<AbilityMonoBehaviour> : null;
      var timers = SlimeTimersF != null ? SlimeTimersF.GetValue(sc) as Fix[] : null;
      if (abilities != null && abilities.Count > 0 && timers != null) {
@@ -1375,7 +2035,7 @@ namespace BoplDraft {
      }
     }
 
-    // B. Ticking Fuse: 20s bomb ticking visibly above head!
+    // B. Ticking Fuse: 15s bomb ticking visibly above head!
     if (PerkRuntime.Has(pid, "neg_ticking_fuse")) {
      bool disarmed;
      FuseDisarmed.TryGetValue(pid, out disarmed);
@@ -1394,9 +2054,54 @@ namespace BoplDraft {
       GUI.Label(new Rect(br.x + 24f, br.y, br.width - 26f, br.height), rem.ToString("0.0") + "s", hudStyleBold);
      }
     }
+
+    // C. Shuffled Deck: show crisp button number (1/2/3) next to each ability indicator unless Blindfolded
+    int[] shuffleMap;
+    if (PerkRuntime.Has(pid, "neg_shuffled_deck") && !PerkRuntime.Has(pid, "neg_blind_hud") && ShuffleSlotToButton.TryGetValue(pid, out shuffleMap) && shuffleMap != null) {
+     var inds = SlimeReadyIndF != null ? SlimeReadyIndF.GetValue(sc) as AbilityReadyIndicator[] : null;
+     var abilities = SlimeAbilitiesF != null ? SlimeAbilitiesF.GetValue(sc) as List<AbilityMonoBehaviour> : null;
+     if (inds != null && abilities != null) {
+      for (int slot = 0; slot < abilities.Count && slot < inds.Length && slot < shuffleMap.Length; slot++) {
+       var ind = inds[slot];
+       if (ind == null) continue;
+       Vector3 isp = cam.WorldToScreenPoint(ind.transform.position);
+       if (isp.z < 0f) continue;
+       Rect badge = new Rect(isp.x + 8f, Screen.height - isp.y - 20f, 16f, 16f);
+       DrawFlatRect(badge, new Color(0.14f, 0.04f, 0.24f, 0.88f));
+       hudStyleSmall.normal.textColor = new Color32(236, 178, 255, 255);
+       GUI.Label(badge, (shuffleMap[slot] + 1).ToString(), hudStyleSmall);
+      }
+     }
+    }
+
+    // D. Simon Says: draw a vivid glowing circle directly around the one usable ability indicator!
+    int forcedSlot;
+    if (PerkRuntime.Has(pid, "neg_forced_ability") && ForcedSlotByPlayer.TryGetValue(pid, out forcedSlot)) {
+     var inds = SlimeReadyIndF != null ? SlimeReadyIndF.GetValue(sc) as AbilityReadyIndicator[] : null;
+     if (inds != null && forcedSlot >= 0 && forcedSlot < inds.Length && inds[forcedSlot] != null) {
+      Vector3 isp = cam.WorldToScreenPoint(inds[forcedSlot].transform.position);
+      if (isp.z >= 0f) {
+       float cx = isp.x;
+       float cy = Screen.height - isp.y;
+       float pulse = 0.5f + 0.5f * Mathf.Sin(now * 9f);
+       float sz = 44f + 6f * pulse;
+       var old = GUI.color;
+       GUI.color = Color.Lerp(new Color32(255, 206, 86, 245), new Color32(210, 96, 255, 245), pulse * 0.45f);
+       GUI.DrawTexture(new Rect(cx - sz * 0.5f, cy - sz * 0.5f, sz, sz), ringTex);
+       GUI.color = old;
+       if (ForcedTimerByPlayer.ContainsKey(pid)) {
+        float rem = Mathf.Max(0f, (float)ForcedTimerByPlayer[pid]);
+        Rect tr = new Rect(cx - 18f, cy + sz * 0.5f - 2f, 36f, 15f);
+        DrawFlatRect(tr, new Color(0.08f, 0.04f, 0.14f, 0.82f));
+        hudStyleSmall.normal.textColor = new Color32(255, 212, 108, 255);
+        GUI.Label(tr, Mathf.CeilToInt(rem) + "s", hudStyleSmall);
+       }
+      }
+     }
+    }
    }
 
-   // C. Floating alerts (Deck Shuffled, Fuse Defused, Phantom Dispelled)
+   // E. Floating alerts (Deck Shuffled, Fuse Defused, Phantom Dispelled, Eaten Rare/Unique!)
    for (int i = Alerts.Count - 1; i >= 0; i--) {
     var al = Alerts[i];
     float t = (now - al.BornAt) / Mathf.Max(0.1f, al.Duration);
@@ -1406,7 +2111,7 @@ namespace BoplDraft {
     Color c = al.Color;
     c.a = 1f - t * t;
     hudStyleBold.normal.textColor = c;
-    GUI.Label(new Rect(sp.x - 90f, Screen.height - sp.y - 12f, 180f, 24f), al.Text, hudStyleBold);
+    GUI.Label(new Rect(sp.x - 130f, Screen.height - sp.y - 12f, 260f, 24f), al.Text, hudStyleBold);
    }
   }
 
@@ -1417,6 +2122,7 @@ namespace BoplDraft {
    GUI.color = old;
   }
 
+  // Open Book laser: sleek, thinner, and less bright so it telegraphs aim without blinding the screen!
   static void DrawScreenLaser(Vector2 a, Vector2 b) {
    Vector2 d = b - a;
    float len = d.magnitude;
@@ -1425,10 +2131,10 @@ namespace BoplDraft {
    Matrix4x4 prev = GUI.matrix;
    Color old = GUI.color;
    GUIUtility.RotateAroundPivot(ang, a);
-   GUI.color = new Color(1f, 0.22f, 0.65f, 0.42f);
-   GUI.DrawTexture(new Rect(a.x, a.y - 3.5f, len, 7f), whiteTex);
-   GUI.color = new Color(1f, 0.88f, 0.96f, 0.92f);
-   GUI.DrawTexture(new Rect(a.x, a.y - 1f, len, 2f), whiteTex);
+   GUI.color = new Color(1f, 0.26f, 0.62f, 0.16f);
+   GUI.DrawTexture(new Rect(a.x, a.y - 1.5f, len, 3f), whiteTex);
+   GUI.color = new Color(1f, 0.72f, 0.88f, 0.46f);
+   GUI.DrawTexture(new Rect(a.x, a.y - 0.5f, len, 1f), whiteTex);
    GUI.color = old;
    GUI.matrix = prev;
   }
@@ -1437,6 +2143,8 @@ namespace BoplDraft {
  internal sealed class TransientVisualFader : MonoBehaviour {
   public Vector3 Vel;
   public float Duration = 0.5f;
+  public float StartScale = 0.6f;
+  public float EndScale = 1.35f;
   float elapsed;
   SpriteRenderer ren;
   Color startCol;
@@ -1449,10 +2157,11 @@ namespace BoplDraft {
    if (elapsed >= Duration) { Destroy(gameObject); return; }
    transform.position += Vel * Time.deltaTime;
    float t = elapsed / Duration;
-   transform.localScale = Vector3.one * Mathf.Lerp(0.6f, 1.35f, t);
+   float sc = Mathf.Lerp(StartScale, EndScale, t);
+   transform.localScale = new Vector3(sc, sc, 1f);
    if (ren != null) {
     Color c = startCol;
-    c.a = startCol.a * (1f - t);
+    c.a = startCol.a * (1f - t * t);
     ren.color = c;
    }
   }

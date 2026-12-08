@@ -11,7 +11,14 @@ namespace BoplDraft {
   ExtraOfferSlot = 2,
   DoubleLuck = 3,
   RerollPerRound = 4,
-  GuaranteedRareNext = 5
+  GuaranteedRareNext = 5,
+  GuaranteedChosenWeaponRareNext = 6,
+  GuaranteedRandomOrGenRareNoWeapons = 7,
+  GuaranteedWeaponRareNext = 8,
+  ExtraOfferAndNoWeapons = 9,
+  DoubleLuckAndReroll = 10,
+  DarkPactOrOfferNoWeapons = 11,
+  GuaranteedRareOnEat = 12
  }
 
  public sealed class WeaponDef {
@@ -547,19 +554,26 @@ namespace BoplDraft {
    U("magnet_ripper", "Platform Ripper", "Magnet Gun", "Can pull & fling small platforms/boulders at double force", 100, "%", null);
    R("magnet_supercharge", "Supercharge Catch", "Magnet Gun", "Caught & fired projectiles grow +1/+2/+3 stages & +50% speed", 1, 2, 3, "stage");
 
-   // ==================== DEVIL'S BARGAINS / NEGATIVE PERKS (12) ====================
-   Neg("neg_echolocation", "Echolocation", "You see only sonar points where rays hit terrain, projectiles, and players", "Select +1 additional perk from available cards each draft", CurseRewardKind.ExtraPick, true, 1, "");
+   // ==================== DEVIL'S BARGAINS / NEGATIVE PERKS (19) ====================
+   Neg("neg_echolocation", "Echolocation", "You see only sonar points where rays hit terrain, projectiles, and players", "1 guaranteed Rare/Unique for your chosen weapon on next draft", CurseRewardKind.GuaranteedChosenWeaponRareNext, true, 1, "");
    Neg("neg_flashlight", "Tunnel Vision", "Screen is dark except a flashlight cone aimed toward your cursor", "+1 extra perk choice shown each draft", CurseRewardKind.ExtraOfferSlot, true, 1, "");
-   Neg("neg_open_book", "Open Book", "A bright laser shows your aim to enemies & your exact cooldowns float above you", "2x chance of Rare & Unique perks", CurseRewardKind.DoubleLuck, false, 1, "");
+   Neg("neg_open_book", "Open Book", "A laser shows your aim to enemies & your exact cooldowns float above you", "2x chance of Rare & Unique perks", CurseRewardKind.DoubleLuck, false, 1, "");
    Neg("neg_butter_slime", "Butter Slime", "Very low friction - slide with momentum and struggle to brake on platforms", "+1 reroll every round", CurseRewardKind.RerollPerRound, false, 1, "");
    Neg("neg_hot_feet", "Hot Feet", "Staying still on a surface for >1.5s launches you upward in smoke", "2x chance of Rare & Unique perks", CurseRewardKind.DoubleLuck, false, 1.5, "s");
-   Neg("neg_pogo", "Pogo Bopl", "Touching any surface automatically bounces you into a short hop", "1 guaranteed Rare/Unique card on your next draft", CurseRewardKind.GuaranteedRareNext, false, 1, "");
+   Neg("neg_pogo", "Pogo Bopl", "Touching any surface automatically bounces you into a short hop", "1 guaranteed Rare/Unique on next draft + no weapons in draft", CurseRewardKind.GuaranteedRandomOrGenRareNoWeapons, false, 1, "");
    Neg("neg_proj_magnet", "Projectile Magnet", "Enemy projectiles and items within medium range curve gently toward you", "+1 extra perk choice shown each draft", CurseRewardKind.ExtraOfferSlot, false, 1, "");
    Neg("neg_overheated", "Overheated", "Any ability sitting off-cooldown for >3s automatically fires in your aim direction", "+1 reroll every round", CurseRewardKind.RerollPerRound, false, 3.0, "s");
-   Neg("neg_no_repeat", "Variety Act", "Cannot use the same ability twice in a row", "2x chance of Rare & Unique perks", CurseRewardKind.DoubleLuck, false, 1, "");
-   Neg("neg_shuffled_deck", "Shuffled Deck", "Every 10s, your 3 abilities randomly scramble across buttons 1/2/3", "Select +1 additional perk from available cards each draft", CurseRewardKind.ExtraPick, false, 10.0, "s");
-   Neg("neg_ticking_fuse", "Ticking Fuse", "A 20s bomb ticks above your head - get a kill or win before 0 or explode", "+1 extra perk choice shown each draft", CurseRewardKind.ExtraOfferSlot, false, 20.0, "s");
-   Neg("neg_phantom_clone", "Phantom Clone", "A hallucination clone of a random player roams & shoots on your screen (killable)", "Select +1 additional perk from available cards each draft", CurseRewardKind.ExtraPick, true, 1, "");
+   Neg("neg_no_repeat", "Variety Act", "Cannot use the same ability twice in a row (must activate another ability)", "2x chance of Rare & Unique perks", CurseRewardKind.DoubleLuck, false, 1, "");
+   Neg("neg_shuffled_deck", "Shuffled Deck", "Every 4s, your abilities randomly scramble across buttons 1/2/3", "Select +1 additional perk from available cards each draft", CurseRewardKind.ExtraPick, false, 4.0, "s");
+   Neg("neg_ticking_fuse", "Ticking Fuse", "A 15s bomb ticks above your head - get a kill or win before 0 or explode", "+1 extra perk choice & no weapons in draft", CurseRewardKind.ExtraOfferAndNoWeapons, false, 15.0, "s");
+   Neg("neg_phantom_clone", "Phantom Clone", "A hallucination clone of a random player roams & shoots real weapons on your screen (killable)", "Select +1 additional perk from available cards each draft", CurseRewardKind.ExtraPick, true, 1, "");
+   Neg("neg_reverse_move", "Mirror Brain", "Movement inputs are reversed", "2x chance of Rare & Unique perks", CurseRewardKind.DoubleLuck, false, 1, "");
+   Neg("neg_other_pov", "Out of Body", "Camera smoothly follows another player's POV instead of your view", "+1 extra perk choice shown each draft", CurseRewardKind.ExtraOfferSlot, true, 1, "");
+   Neg("neg_poison_trail", "Toxic Wake", "Each slime trail blob becomes poisoned after 4s and kills you on contact", "1 guaranteed Rare/Unique for a random owned weapon on next draft", CurseRewardKind.GuaranteedWeaponRareNext, false, 4.0, "s");
+   Neg("neg_blind_hud", "Blindfolded", "You cannot see your abilities or cooldowns during the round", "2x Rare/Unique luck & +1 reroll every round", CurseRewardKind.DoubleLuckAndReroll, false, 1, "");
+   Neg("neg_curse_extend", "Soul Debt", "Increases the duration of all other negative perks by +2 rounds", "+1 Dark Temptation level (if max: +1 perk choice & no weapons in draft)", CurseRewardKind.DarkPactOrOfferNoWeapons, false, 2, "count");
+   Neg("neg_tiny_start", "Bite-Sized", "You start each round at minimum (max shrunk) size", "Eating a player guarantees 1 Rare/Unique card on your next draft", CurseRewardKind.GuaranteedRareOnEat, false, 1, "");
+   Neg("neg_forced_ability", "Simon Says", "A random ability is circled every 10s - only that ability can be used until cast", "1 guaranteed Rare/Unique for a random owned weapon on next draft", CurseRewardKind.GuaranteedWeaponRareNext, false, 10.0, "s");
   }
 
   public static PerkDef Perk(string id) {

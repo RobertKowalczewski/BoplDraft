@@ -254,11 +254,15 @@ namespace BoplDraft {
      }
      var player = PlayerHandler.Get().GetPlayer(pid);
      if (player != null) {
-      int upStages = (int)Math.Round(PerkRuntime.Val(pid, "gen_size_up"));
-      int dnStages = (int)Math.Round(PerkRuntime.Val(pid, "gen_size_down"));
-      int netStages = upStages + dnStages;
-      if (netStages != 0) {
-       player.Scale = player.Scale + PerkRuntime.GrowthStageDelta(netStages);
+      if (PerkRuntime.Has(pid, "neg_tiny_start")) {
+       player.Scale = (Fix)0.3;
+      } else {
+       int upStages = (int)Math.Round(PerkRuntime.Val(pid, "gen_size_up"));
+       int dnStages = (int)Math.Round(PerkRuntime.Val(pid, "gen_size_down"));
+       int netStages = upStages + dnStages;
+       if (netStages != 0) {
+        player.Scale = player.Scale + PerkRuntime.GrowthStageDelta(netStages);
+       }
       }
      }
      // Apply First-Use Cooldown reduction (-87% General * Revival first-use -60/-80/-100%)
@@ -564,7 +568,7 @@ namespace BoplDraft {
     __result = false;
     return;
    }
-   if (NegativePerks.IsBlockedByNoRepeat(__instance, __0)) {
+   if (NegativePerks.IsBlockedByNoRepeat(__instance, __0) || NegativePerks.IsBlockedByForcedAbility(__instance, __0)) {
     __result = false;
    }
   }
@@ -573,8 +577,8 @@ namespace BoplDraft {
    if (!Plugin.Active || __instance == null) return true;
    int pid = __instance.playerNumber;
    if (PerkRuntime.FlusterTimers.ContainsKey(pid)) return false;
-   if (NegativePerks.IsBlockedByNoRepeat(__instance, __0)) return false;
-   NegativePerks.RecordAbilityUsed(__instance, __0);
+   if (NegativePerks.IsBlockedByNoRepeat(__instance, __0) || NegativePerks.IsBlockedByForcedAbility(__instance, __0)) return false;
+   NegativePerks.OnEnterAbility(__instance, __0);
    return true;
   }
 

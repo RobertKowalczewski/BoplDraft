@@ -634,7 +634,8 @@ namespace BoplDraft {
      if (ck.Value > 0 && b.Level(ck.Key) > 0) cursePairs.Add(ck.Key + ":" + ck.Value);
     }
     if (cursePairs.Count > 0) sb.Append("|Curses:").Append(String.Join(",", cursePairs.ToArray()));
-    if (b.PendingGuaranteedRare) sb.Append("|GuarRare:1");
+    if (b.PendingGuaranteedTargets.Count > 0) sb.Append("|GuarTargets:").Append(String.Join(",", b.PendingGuaranteedTargets.ToArray()));
+    if (b.SoulDebtUsedFallback) sb.Append("|SoulFallback:1");
     sb.AppendLine();
    }
    return sb.ToString();
@@ -725,7 +726,12 @@ namespace BoplDraft {
          }
         }
        } else if (sk == "guarrare") {
-        bs.PendingGuaranteedRare = sv == "1" || sv.Equals("true", StringComparison.OrdinalIgnoreCase);
+        if (sv == "1" || sv.Equals("true", StringComparison.OrdinalIgnoreCase)) bs.PendingGuaranteedTargets.Add("");
+       } else if (sk == "guartargets" && sv.Length > 0) {
+        string[] gt = sv.Split(',');
+        for (int j = 0; j < gt.Length; j++) bs.PendingGuaranteedTargets.Add(gt[j].Trim());
+       } else if (sk == "soulfallback") {
+        bs.SoulDebtUsedFallback = sv == "1" || sv.Equals("true", StringComparison.OrdinalIgnoreCase);
        }
       }
       data.Builds.Add(bs);

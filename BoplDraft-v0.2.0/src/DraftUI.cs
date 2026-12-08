@@ -261,10 +261,15 @@ namespace BoplDraft {
 
   void QueueUI(System.Action a) { if (pending == null) pending = a; }
 
+  bool IsEcholocationPicker() {
+   return Plugin.Replacement != null && Plugin.Replacement.Kind == Kind.Perk &&
+    String.Equals(Plugin.Replacement.Id, "neg_echolocation", StringComparison.OrdinalIgnoreCase);
+  }
+
   int NavigationCount() {
    if (Plugin.State == DraftPhase.Ready || Plugin.State == DraftPhase.Complete) return 1;
    if (Plugin.Turn == null) return 0;
-   if (Plugin.Replacement != null) return Plugin.Turn.Weapons.Count + 1;
+   if (Plugin.Replacement != null) return Plugin.Turn.Weapons.Count + (IsEcholocationPicker() ? 2 : 1);
    int extras = (Plugin.Turn.Credits > 0 ? 1 : 0) + (Plugin.State == DraftPhase.Draft ? 1 : 0);
    return Plugin.Cards.Count + extras;
   }
@@ -273,7 +278,8 @@ namespace BoplDraft {
    if (Plugin.State == DraftPhase.Ready || Plugin.State == DraftPhase.Complete) { Plugin.Continue(false); return; }
    if (Plugin.Turn == null || !DraftNet.CanLocalAct) return;
    if (Plugin.Replacement != null) {
-    if (index >= Plugin.Turn.Weapons.Count) { Plugin.Replacement = null; return; }
+    int backIdx = Plugin.Turn.Weapons.Count + (IsEcholocationPicker() ? 1 : 0);
+    if (index >= backIdx) { Plugin.Replacement = null; return; }
     Plugin.Commit(Plugin.Replacement, index);
     return;
    }
@@ -905,7 +911,7 @@ namespace BoplDraft {
    if (isReveal) headline = playerName + " CHOSE A CARD!";
    else if (canAct) {
     if (Plugin.State == DraftPhase.Initial) headline = "Choose your starting weapon";
-    else if (Plugin.Replacement != null) headline = "Replace a weapon";
+    else if (Plugin.Replacement != null) headline = IsEcholocationPicker() ? "Choose guaranteed Rare/Unique target" : "Replace a weapon";
     else if (Plugin.PicksTotalForTurn > 1) headline = "Pick " + (Plugin.PicksTotalForTurn - Plugin.PicksRemaining + 1) + " of " + Plugin.PicksTotalForTurn + " cards";
     else headline = "Choose your next card";
    } else headline = "Spectating " + playerName + "...";
@@ -917,7 +923,9 @@ namespace BoplDraft {
     if (Plugin.State == DraftPhase.Initial) sub = "Pick 1 starting weapon. Build your perks every round you lose.";
     else {
      int activeCurses = b.ActiveCurseCount();
-     string extraInfo = b.PendingGuaranteedRare ? "  |  GUARANTEED RARE/UNIQUE!" : (activeCurses > 0 ? ("  |  " + activeCurses + " DEVIL'S BARGAIN" + (activeCurses > 1 ? "S" : "") + " ACTIVE") : "");
+     string extraInfo = b.PendingGuaranteedRare
+      ? FormatPendingGuarantees(b)
+      : (activeCurses > 0 ? ("  |  " + activeCurses + " DEVIL'S BARGAIN" + (activeCurses > 1 ? "S" : "") + " ACTIVE") : "");
      sub = "Common: infinite  |  Rare: 3 tiers  |  Unique: 1 tier" + extraInfo;
     }
    } else sub = "Live spectator view  |  Press TAB to inspect builds";
@@ -1086,11 +1094,13 @@ namespace BoplDraft {
 
    string name = c.Kind == Kind.Weapon ? c.Id : (p != null ? p.Name : c.Id);
    bool narrow = r.width < 255f;
+   int curseDur = Math.Max(1, DraftConfig.Settings.DevilsBargainDuration) + (isCurse && p != null && !String.Equals(p.Id, "neg_curse_extend", StringComparison.OrdinalIgnoreCase) && b != null ? b.CurseDurationBonus() : 0);
+   string curseRewardText = isCurse && p != null ? FormatCurseReward(p, c, b) : "";
 
    if (compact) {
     Rect tag = new Rect(r.x + 10, r.y + 8, r.width - 20, 22);
     Round(tag, Alpha(isCurse ? CurseCrimson : rarity, 0.22f));
-    string cTag = c.Kind == Kind.Weapon ? "WEAPON" : (isCurse ? ("DEVIL'S BARGAIN · " + DraftConfig.Settings.DevilsBargainDuration + "R") : (p != null ? p.Rarity.ToString().ToUpperInvariant() : "PERK"));
+    string cTag = c.Kind == Kind.Weapon ? "WEAPON" : (isCurse ? ("DEVIL'S BARGAIN · " + curseDur + "R") : (p != null ? p.Rarity.ToString().ToUpperInvariant() : "PERK"));
     if (isPicked) cTag = "CHOSEN · " + cTag;
     TextAt(tag, cTag, Text(11, isPicked ? White : (isCurse ? CurseCrimson : rarity), TextAnchor.MiddleCenter, true, false));
 
@@ -1109,7 +1119,7 @@ namespace BoplDraft {
     Round(descBox, Alpha(isCurse ? CursePurple : rarity, 0.12f));
     if (isCurse && p != null) {
      TextAt(new Rect(descBox.x + 6, descBox.y + 3, descBox.width - 12, 36), p.Description, Text(11, new Color(1f, 0.80f, 0.88f, 1f), TextAnchor.MiddleCenter, false, true));
-     TextAt(new Rect(descBox.x + 6, descBox.y + 40, descBox.width - 12, 30), "REWARD: " + p.RewardSummary, Text(11, Gold, TextAnchor.MiddleCenter, true, true));
+     TextAt(new Rect(descBox.x + 6, descBox.y + 40, descBox.width - 12, 30), "REWARD: " + curseRewardText, Text(11, Gold, TextAnchor.MiddleCenter, true, true));
     } else if (c.Kind == Kind.Weapon) {
      TextAt(new Rect(descBox.x + 6, descBox.y + 4, descBox.width - 12, 66), DescribeWeapon(c.Id), Text(12, White, TextAnchor.MiddleCenter, false, true));
     } else if (p != null) {
@@ -1127,7 +1137,7 @@ namespace BoplDraft {
     string tagText = c.Kind == Kind.Weapon
      ? "WEAPON"
      : (isCurse
-      ? ("DEVIL'S BARGAIN  ·  " + DraftConfig.Settings.DevilsBargainDuration + "R")
+      ? ("DEVIL'S BARGAIN  ·  " + curseDur + "R")
       : (p == null ? "PERK" : p.Rarity.ToString().ToUpperInvariant() + (upgrade ? "  /  UPGRADE" : "")));
     if (isPicked) tagText = "CHOSEN  ·  " + tagText;
     else if (isRemoteHover) tagText = "HOVERING  ·  " + tagText;
@@ -1150,13 +1160,13 @@ namespace BoplDraft {
     if (isCurse && p != null) {
      Rect curseBox = new Rect(r.x + 12, r.y + 178, r.width - 24, 92);
      RoundBox(curseBox, Alpha(new Color(0.18f, 0.03f, 0.14f, 1f), 0.92f), Alpha(CurseCrimson, 0.55f), 1.3f);
-     TextAt(new Rect(curseBox.x + 8, curseBox.y + 4, curseBox.width - 16, 16), "CURSE  (" + DraftConfig.Settings.DevilsBargainDuration + " ROUNDS)", Text(10, CurseCrimson, TextAnchor.MiddleCenter, true, false));
+     TextAt(new Rect(curseBox.x + 8, curseBox.y + 4, curseBox.width - 16, 16), "CURSE  (" + curseDur + " ROUNDS)", Text(10, CurseCrimson, TextAnchor.MiddleCenter, true, false));
      TextAt(new Rect(curseBox.x + 8, curseBox.y + 20, curseBox.width - 16, 68), p.Description, Text(narrow ? 12 : 14, White, TextAnchor.MiddleCenter, false, true));
 
      Rect rewBox = new Rect(r.x + 12, r.y + 276, r.width - 24, 78);
      RoundBox(rewBox, Alpha(new Color(0.14f, 0.11f, 0.04f, 1f), 0.92f), Alpha(Gold, 0.65f), 1.3f);
      TextAt(new Rect(rewBox.x + 8, rewBox.y + 4, rewBox.width - 16, 16), "REWARD", Text(10, Gold, TextAnchor.MiddleCenter, true, false));
-     TextAt(new Rect(rewBox.x + 8, rewBox.y + 20, rewBox.width - 16, 54), p.RewardSummary, Text(narrow ? 12 : 14, Mint, TextAnchor.MiddleCenter, true, true));
+     TextAt(new Rect(rewBox.x + 8, rewBox.y + 20, rewBox.width - 16, 54), curseRewardText, Text(narrow ? 12 : 14, Mint, TextAnchor.MiddleCenter, true, true));
     } else if (c.Kind == Kind.Weapon) {
      TextAt(new Rect(r.x + 14, r.y + 198, r.width - 28, 84), DescribeWeapon(c.Id), Text(narrow ? 14 : 16, White, TextAnchor.MiddleCenter));
      Round(new Rect(r.x + 12, r.y + 292, r.width - 24, 48), Alpha(Mint, 0.12f));
@@ -1192,12 +1202,71 @@ namespace BoplDraft {
    if (canAct && GUI.Button(r, GUIContent.none, GUIStyle.none)) QueueUI(() => Activate(i));
   }
 
+  static string FormatPendingGuarantees(Build b) {
+   if (b == null || b.PendingGuaranteedTargets.Count == 0) return "";
+   var parts = new List<string>();
+   for (int i = 0; i < b.PendingGuaranteedTargets.Count; i++) {
+    string t = b.PendingGuaranteedTargets[i];
+    parts.Add(String.IsNullOrEmpty(t) ? "ANY" : t.ToUpperInvariant());
+   }
+   return "  |  GUARANTEED RARE/UNIQUE: " + String.Join(", ", parts.ToArray()) + "!";
+  }
+
+  static string FormatCurseReward(PerkDef p, Card c, Build b) {
+   if (p == null) return "";
+   if (p.CurseReward == CurseRewardKind.GuaranteedRandomOrGenRareNoWeapons) {
+    string tgt = (c != null && !String.IsNullOrEmpty(c.RewardTarget)) ? c.RewardTarget.ToUpperInvariant() : "RANDOM WEAPON/GENERAL";
+    return "1 guaranteed Rare/Unique for " + tgt + " next draft + no weapons in draft";
+   }
+   if (p.CurseReward == CurseRewardKind.GuaranteedWeaponRareNext) {
+    string tgt = (c != null && !String.IsNullOrEmpty(c.RewardTarget)) ? c.RewardTarget.ToUpperInvariant() : "RANDOM WEAPON";
+    return "1 guaranteed Rare/Unique for " + tgt + " next draft";
+   }
+   if (p.CurseReward == CurseRewardKind.DarkPactOrOfferNoWeapons) {
+    var dp = Catalog.Perk("gen_dark_pact");
+    if (b != null && dp != null && b.Level("gen_dark_pact") >= dp.EffectiveMaxTier()) {
+     return "+1 perk choice + no weapons in draft (Dark Temptation maxed)";
+    }
+   }
+   return p.RewardSummary;
+  }
+
   void Loadout(Build b) {
+   if (IsEcholocationPicker()) {
+    TextAt(new Rect(36, 165, 1208, 48), "Echolocation Bargain: choose a weapon (or General) for a guaranteed Rare/Unique on your next draft.", subtitle);
+    int totalOpts = b.Weapons.Count + 1;
+    float width = totalOpts >= 4 ? 265f : 300f;
+    float gap = 18f;
+    float x = (1280f - totalOpts * width - (totalOpts - 1) * gap) / 2f;
+    for (int i = 0; i < b.Weapons.Count; i++) {
+     int slot = i;
+     Rect r = new Rect(x + i * (width + gap), 230, width, 280);
+     RoundBox(r, CurseBg, focus == i ? Gold : Alpha(CursePurple, 0.55f), 2f);
+     TextAt(new Rect(r.x + 16, r.y + 12, r.width - 32, 26), "EQUIPPED WEAPON", Text(13, CursePurple, TextAnchor.MiddleCenter, true));
+     Icon(new Rect(r.center.x - 52, r.y + 48, 104, 104), b.Weapons[i]);
+     TextAt(new Rect(r.x + 12, r.y + 168, r.width - 24, 48), b.Weapons[i], center);
+     if (Action(new Rect(r.x + 18, r.y + 228, r.width - 36, 38), "GUARANTEE", focus == i, true, Gold)) QueueUI(() => Activate(slot));
+    }
+    int genIdx = b.Weapons.Count;
+    Rect gr = new Rect(x + genIdx * (width + gap), 230, width, 280);
+    RoundBox(gr, CurseBg, focus == genIdx ? Gold : Alpha(CursePurple, 0.55f), 2f);
+    TextAt(new Rect(gr.x + 16, gr.y + 12, gr.width - 32, 26), "GENERAL POOL", Text(13, CursePurple, TextAnchor.MiddleCenter, true));
+    Round(new Rect(gr.center.x - 48, gr.y + 52, 96, 96), Alpha(Gold, 0.16f));
+    TextAt(new Rect(gr.center.x - 48, gr.y + 52, 96, 96), "GEN", Text(28, Gold, TextAnchor.MiddleCenter, true));
+    TextAt(new Rect(gr.x + 12, gr.y + 168, gr.width - 24, 48), "General Perks", center);
+    if (Action(new Rect(gr.x + 18, gr.y + 228, gr.width - 36, 38), "GUARANTEE", focus == genIdx, true, Gold)) QueueUI(() => Activate(genIdx));
+
+    int backIdx = b.Weapons.Count + 1;
+    if (Action(new Rect(490, 535, 300, 48), "BACK TO CARDS", focus == backIdx)) QueueUI(() => Activate(backIdx));
+    TextAt(new Rect(36, 605, 1208, 54), "Your next draft will guarantee at least one Rare or Unique perk for your chosen target.", Text(16, Muted, TextAnchor.MiddleCenter));
+    return;
+   }
+
    TextAt(new Rect(36, 165, 1208, 48), "Replace one weapon with " + Plugin.Replacement.Id + ". Your permanent perks are kept.", subtitle);
-   float width = 300, gap = 20, x = (1280 - b.Weapons.Count * width - (b.Weapons.Count - 1) * gap) / 2f;
+   float rwidth = 300, rgap = 20, rx = (1280 - b.Weapons.Count * rwidth - (b.Weapons.Count - 1) * rgap) / 2f;
    for (int i = 0; i < b.Weapons.Count; i++) {
     int slot = i;
-    Rect r = new Rect(x + i * (width + gap), 230, width, 280);
+    Rect r = new Rect(rx + i * (rwidth + rgap), 230, rwidth, 280);
     RoundBox(r, CardBg, focus == i ? Mint : Alpha(Muted, 0.45f), 2f);
     TextAt(new Rect(r.x + 16, r.y + 12, r.width - 32, 26), "EQUIPPED SLOT " + (i + 1), Text(14, Muted, TextAnchor.MiddleCenter, true));
     Icon(new Rect(r.center.x - 55, r.y + 48, 110, 110), b.Weapons[i]);

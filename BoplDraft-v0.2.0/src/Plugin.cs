@@ -473,6 +473,10 @@ namespace BoplDraft {
     Replacement = c;
     return;
    }
+   if (c.Kind == Kind.Perk && String.Equals(c.Id, "neg_echolocation", StringComparison.OrdinalIgnoreCase) && Turn.Weapons.Count > 0) {
+    Replacement = c;
+    return;
+   }
    Commit(c, -1);
   }
 
