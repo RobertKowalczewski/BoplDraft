@@ -93,6 +93,23 @@ namespace BoplDraft {
    if (PerkRuntime.BluetoothControllingPlayers.Contains(playerId) && !PerkRuntime.Has(playerId, "missile_move")) return Fix.Zero;
 
    double mult = PerkRuntime.IncreaseMul(playerId, "gen_move_speed");
+   // Weighted Tether Rare (Grappling Hook): slowed 50%/65%/80% while hooked and for 2s after release!
+   if (PerkRuntime.HookSlowTimers.ContainsKey(playerId)) {
+    double slowPct;
+    if (PerkRuntime.HookSlowPct.TryGetValue(playerId, out slowPct) && slowPct > 0.0) {
+     mult *= Math.Max(0.05, 1.0 - slowPct / 100.0);
+    }
+   }
+   var hookBody = PhyBodyField != null ? PhyBodyField.GetValue(phy) as PlayerBody : null;
+   if (hookBody != null && hookBody.ropeBody != null && hookBody.ropeBody.enabled) {
+    int hOwner;
+    if (PerkRuntime.HookOwnerByRopeIdx.TryGetValue(hookBody.ropeBody.indexInArray, out hOwner) && hOwner != playerId && PerkRuntime.Has(hOwner, "hook_slow")) {
+     double sp = PerkRuntime.Val(hOwner, "hook_slow");
+     PerkRuntime.HookSlowPct[playerId] = Math.Max(PerkRuntime.HookSlowPct.ContainsKey(playerId) ? PerkRuntime.HookSlowPct[playerId] : 0.0, sp);
+     PerkRuntime.HookSlowTimers[playerId] = (Fix)2L;
+     mult *= Math.Max(0.05, 1.0 - sp / 100.0);
+    }
+   }
    if (PerkRuntime.IsPlayerInvisible(playerId)) {
     mult *= PerkRuntime.IncreaseMul(playerId, "invis_speed");
    }
@@ -181,6 +198,14 @@ namespace BoplDraft {
    if (pid <= 0) return true;
    if (PerkRuntime.DrowsyTimers.ContainsKey(pid)) return false;
    if (PerkRuntime.BluetoothControllingPlayers.Contains(pid) && !PerkRuntime.Has(pid, "missile_move")) return false;
+   // Mag-Lock Unique (Push): enemies standing on a platform currently being pushed cannot jump off it!
+   var ground = __instance.getAttachedGround();
+   if (ground != null && !ground.IsDestroyed) {
+    int pusher;
+    if (PerkRuntime.MagLockPusherByRR.TryGetValue(ground.GetInstanceID(), out pusher) && pusher > 0 && pusher != pid && PerkRuntime.AreEnemies(pusher, pid)) {
+     return false;
+    }
+   }
    EnsureBaseStats(__instance);
    Fix baseJ = BaseJumpStr[__instance.GetInstanceID()];
    PhyJumpField.SetValue(__instance, baseJ * ComputeDynamicJumpMultiplier(__instance, pid));
@@ -555,12 +580,23 @@ namespace BoplDraft {
    }
   }
 
-  // Fluster Rare (Blink Gun): silenced players cannot cast abilities!
-  // Also block casting OTHER abilities while Bluetooth-controlling without Remote Pilot.
+  // Fluster, Tear Gas, Bluetooth, No Repeat, Simon Says, plus mid-air casting for Pocket Saucer (Push) & Hover Roll (Roll)!
   public static void SlimeCastablePostfix(SlimeController __instance, int __0, ref bool __result) {
-   if (!Plugin.Active || __instance == null || !__result) return;
+   if (!Plugin.Active || __instance == null) return;
    int pid = __instance.playerNumber;
-   if (PerkRuntime.FlusterTimers.ContainsKey(pid)) {
+   int sid = __instance.GetInstanceID();
+   if (!__result) {
+    // Allow mid-air Push (Pocket Saucer) or mid-air Roll (Hover Roll) when not grounded!
+    if (__instance.abilities != null && __0 >= 0 && __0 < __instance.abilities.Count && __instance.abilities[__0] != null) {
+     var ab = __instance.abilities[__0];
+     if (__instance.playerPhysics != null && !__instance.playerPhysics.IsGrounded()) {
+      if (ab.GetComponent<ControlPlatform>() != null && PerkRuntime.Has(pid, "push_saucer")) __result = true;
+      else if (ab.GetComponent<Roll>() != null && PerkRuntime.Has(pid, "roll_hover")) __result = true;
+     }
+    }
+    if (!__result) return;
+   }
+   if (PerkRuntime.FlusterTimers.ContainsKey(pid) || PerkRuntime.TearGasSilencedSlimes.Contains(sid)) {
     __result = false;
     return;
    }
@@ -576,7 +612,7 @@ namespace BoplDraft {
   public static bool SlimeEnterAbilityPrefix(SlimeController __instance, int __0) {
    if (!Plugin.Active || __instance == null) return true;
    int pid = __instance.playerNumber;
-   if (PerkRuntime.FlusterTimers.ContainsKey(pid)) return false;
+   if (PerkRuntime.FlusterTimers.ContainsKey(pid) || PerkRuntime.TearGasSilencedSlimes.Contains(__instance.GetInstanceID())) return false;
    if (NegativePerks.IsBlockedByNoRepeat(__instance, __0) || NegativePerks.IsBlockedByForcedAbility(__instance, __0)) return false;
    NegativePerks.OnEnterAbility(__instance, __0);
    return true;
@@ -715,6 +751,34 @@ namespace BoplDraft {
     __instance.SetInvulnerable(true, InvulnBits.ReviveGrace);
     __result = false;
     return false;
+   }
+   if (PerkRuntime.PhylacteryInvulnTimers.TryGetValue(pid, out rem) && rem > Fix.Zero) {
+    __instance.SetInvulnerable(true, InvulnBits.Phylactery);
+    __result = false;
+    return false;
+   }
+   // Teleportitis Unique (Time Stop): once per cast while channeling Time Stop, teleport randomly & reset channel timer instead of dying!
+   if (WeaponPerks_ArenaAndSpells.TryTriggerTeleportitis(__instance, pid)) {
+    __result = false;
+    return false;
+   }
+   // Terrestrial Phylactery Unique (Duplicator): standing on your own duplicated terrain absorbs 1 lethal hit, destroys that terrain, and grants 1s invuln!
+   if (PerkRuntime.Has(pid, "dupe_phylactery")) {
+    var phy = ColPhysicsField != null ? ColPhysicsField.GetValue(__instance) as PlayerPhysics : __instance.GetComponent<PlayerPhysics>();
+    var g = phy != null && phy.IsGrounded() ? phy.getAttachedGround() : null;
+    int dupOwner;
+    if (g != null && !g.IsDestroyed && PerkRuntime.DuplicatedPlatformOwnerByRR.TryGetValue(g.GetInstanceID(), out dupOwner) && dupOwner == pid) {
+     PerkRuntime.DuplicatedPlatformOwnerByRR.Remove(g.GetInstanceID());
+     phy.UnGround(true, false);
+     var rp = g.GetComponent<ResizablePlatform>();
+     if (rp != null) rp.RemovePlatform();
+     else Updater.DestroyFix(g.gameObject);
+     PerkRuntime.PhylacteryInvulnTimers[pid] = Fix.One;
+     __instance.SetInvulnerable(true, InvulnBits.Phylactery);
+     try { AudioManager.Get().Play("swap"); } catch { }
+     __result = false;
+     return false;
+    }
    }
    return true;
   }

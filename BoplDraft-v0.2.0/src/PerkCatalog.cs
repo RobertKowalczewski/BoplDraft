@@ -298,7 +298,7 @@ namespace BoplDraft {
    R("gen_fast_anim", "Swift Hands", null, "Shortens ability animation duration (does not affect charge speed)", -25, -50, -100, "%");
    R("gen_dark_pact", "Dark Temptation", null, "Increases chance of a Devil's Bargain appearing each draft", 20, 40, 60, "%");
 
-   // ==================== 1. DASH (10) ====================
+   // ==================== 1. DASH (11) ====================
    C("dash_cd", "Dash Cooldown", "Dash", "Reduces Dash cooldown", -20, "%");
    C("dash_length", "Long Dash", "Dash", "Increases Dash length", 20, "%");
    C("dash_exit_speed", "Afterburner", "Dash", "Increases Dash exit speed", 20, "%");
@@ -309,8 +309,9 @@ namespace BoplDraft {
    U("dash_invinc", "Ghost Dash", "Dash", "Invulnerable during Dash");
    U("dash_slash", "Afterimage Slash", "Dash", "Dashing near projectiles slices and destroys them");
    U("dash_infinite", "Mach Speed", "Dash", "Infinite Dash length until hitting an obstacle or dying", 1, "", "dash_mode");
+   U("dash_refresh", "Overclock Dash", "Dash", "Resets all other weapon cooldowns when using Dash");
 
-   // ==================== 2. GRENADE (11) ====================
+   // ==================== 2. GRENADE (12) ====================
    C("grenade_exp_size", "Blast Radius", "Grenade", "Increases Grenade explosion area", 40, "%");
    C("grenade_cd", "Grenade Cooldown", "Grenade", "Reduces Grenade cooldown", -20, "%");
    C("grenade_speed", "Fast Pitch", "Grenade", "Increases Grenade throw speed", 25, "%");
@@ -322,8 +323,9 @@ namespace BoplDraft {
    R("grenade_fuse", "Long Fuse", "Grenade", "Increases Grenade fuse time", 100, 200, 300, "%");
    R("grenade_extra", "Extra Grenade", "Grenade", "Throws additional Grenades", 1, 2, 3, "count");
    R("grenade_knockback", "Shock Wave", "Grenade", "Increases Grenade knockback force and radius", 100, 200, 300, "%");
+   R("grenade_larpa", "Larpa", "Grenade", "Thrown Grenades drop a stationary gravity-affected copy periodically", 1.0, 0.5, 0.25, "s");
 
-   // ==================== 3. BOW (10) ====================
+   // ==================== 3. BOW (11) ====================
    C("bow_cd", "Bow Cooldown", "Bow", "Reduces Bow cooldown", -20, "%");
    C("bow_size", "Heavy Arrows", "Bow", "Increases Arrow size", 1, "stage");
    C("bow_speed", "High Velocity", "Bow", "Increases Arrow speed", 25, "%");
@@ -334,8 +336,9 @@ namespace BoplDraft {
    R("bow_explosive", "Explosive Arrows", "Bow", "Arrows create an explosion on impact (scales with size)", 50, 75, 100, "%");
    U("bow_ricochet", "Ricochet Arrows", "Bow", "Arrows ricochet up to 3 bounces off walls instead of sticking", 3, "count", "bow_arrow_mode");
    U("bow_no_gravity", "Non-Newtonian Solid", "Bow", "Arrows ignore gravity");
+   R("bow_barrage", "Barrage", "Bow", "Fires additional follow-up volleys right after the first shot", 1, 2, 3, "count");
 
-   // ==================== 4. ENGINE (9) ====================
+   // ==================== 4. ENGINE (10) ====================
    C("engine_cd", "Engine Cooldown", "Engine", "Reduces Engine cooldown", -20, "%");
    C("engine_duration", "Extra Fuel", "Engine", "Increases Engine burn duration", 20, "%");
    C("engine_force", "Overdrive", "Engine", "Increases Engine push force", 25, "%");
@@ -345,8 +348,9 @@ namespace BoplDraft {
    U("engine_jetpack", "Detachable Jet", "Engine", "Use Engine mid-air to mount a mini Engine on your back (50% duration)", 50, "%", null);
    R("engine_chain", "Chain Ignition", "Engine", "Engine platforms colliding with terrain transfer a burning Engine", 1, 2, 3, "count");
    U("engine_burst", "Hydrogen Fuel", "Engine", "Compresses total Engine push force into a burst lasting 10% duration", 10, "%", null);
+   U("engine_torpedo", "Torpedo", "Engine", "Attached terrain cannot rotate while Engine burns, flying straight");
 
-   // ==================== 5. BLINK GUN (9) ====================
+   // ==================== 5. BLINK GUN (10) ====================
    C("blink_duration", "Longer Blink", "Blink Gun", "Increases Blink disappear duration", 33, "%");
    C("blink_cd", "Blink Cooldown", "Blink Gun", "Reduces Blink Gun cooldown", -20, "%");
    R("blink_surface_bounce", "Surface Ricochet", "Blink Gun", "Ray ricochet bounces off surfaces, blinking hit surfaces too", 1, 2, 3, "count");
@@ -356,8 +360,9 @@ namespace BoplDraft {
    U("blink_impersonate", "Identity Theft", "Blink Gun", "Blinks hit player and swaps loadouts for 10s duration", 10, "s", null);
    R("blink_silence", "Fluster", "Blink Gun", "Hit players cannot use abilities after reappearing", 3, 5, 7, "s");
    R("blink_root", "Drowsy", "Blink Gun", "Hit players cannot move after reappearing", 2, 3, 4, "s");
+   R("blink_pierce", "Phase Piercer", "Blink Gun", "Ray pierces through additional objects and terrain", 1, 2, 3, "count");
 
-   // ==================== 6. GUST (7) ====================
+   // ==================== 6. GUST (9) ====================
    C("gust_cd", "Gust Cooldown", "Gust", "Reduces Gust cooldown", -20, "%");
    C("gust_force", "Gale Force", "Gust", "Increases Gust push force", 20, "%");
    C("gust_range", "Wide Gust", "Gust", "Increases Gust range", 20, "%");
@@ -365,8 +370,10 @@ namespace BoplDraft {
    U("gust_aim_dir", "Directed Gale", "Gust", "Applies push force to all targets in your aim direction");
    U("gust_pull", "Vacuum Gust", "Gust", "Reverses push force into pull force toward you");
    U("gust_permanent", "Lasting Dislocation", "Gust", "Pushed terrain no longer returns to its original position");
+   U("gust_unground", "Updraft", "Gust", "Detaches players in range from whatever platform they stand on");
+   R("gust_cannon", "Wind Cannon", "Gust", "Fires in a narrow strip toward aim with multiplied range and push force", 100, 200, 300, "%");
 
-   // ==================== 7. GROWTH RAY (7) ====================
+   // ==================== 7. GROWTH RAY (8) ====================
    C("grow_cd", "Growth Cooldown", "Growth Ray", "Reduces Growth Ray cooldown", -20, "%");
    R("grow_stage", "Super Growth", "Growth Ray", "Grows targets by additional size stages", 1, 2, 3, "stage");
    R("grow_surface_bounce", "Surface Ricochet", "Growth Ray", "Ray ricochet bounces off surfaces, growing hit surfaces too", 1, 2, 3, "count");
@@ -374,19 +381,22 @@ namespace BoplDraft {
    U("grow_autoaim", "Seeking Reflection", "Growth Ray", "Reflected rays aim with homing toward the nearest enemy");
    C("grow_width", "Wide Ray", "Growth Ray", "Increases Growth Ray width", 25, "%");
    U("grow_knockback", "Centrifugal Force", "Growth Ray", "Growing a platform applies outward knockback to players on it");
+   U("grow_pop", "Pop", "Growth Ray", "Hitting a player big enough to eat you immediately kills them");
 
-   // ==================== 8. ROCK (9) ====================
+   // ==================== 8. ROCK (11) ====================
    C("rock_cd", "Rock Cooldown", "Rock", "Reduces Rock cooldown", -20, "%");
    C("rock_shorter", "Quick Rock", "Rock", "Reduces Rock duration", -25, "%", "rock_dur");
    C("rock_longer", "Enduring Rock", "Rock", "Increases Rock duration", 25, "%", "rock_dur");
-   R("rock_bounce", "Pinball Rock", "Rock", "Increases Rock bounce strength", 40, 80, 120, "%");
+   R("rock_bounce", "Pinball Rock", "Rock", "Increases Rock bounce strength", 40, 80, 120, "%", "rock_bounce_mode");
    C("rock_size", "Boulder Size", "Rock", "Increases Rock size", 1, "stage");
    U("rock_wrap", "Portal Boulder", "Rock", "Falling out of bounds as Rock wraps to the opposite edge");
    U("rock_perm_grow", "Growing Stone", "Rock", "Using Rock permanently increases your size by +1 stage this round", 1, "stage", null);
    U("rock_clone", "Twin Boulder", "Rock", "Using Rock spawns a lethal Rock clone for its duration");
    U("rock_panic", "Panic Button", "Rock", "Press Rock again to exit early, doubling Rock cooldown", 2, "x", null);
+   R("rock_planetoid", "Planetoid", "Rock", "Pulls nearby players and projectiles toward you in Rock form", 100, 160, 220, "%");
+   U("rock_sticky", "Adhesive Boulder", "Rock", "No longer bounces; sticks to first platform contacted (even upside down)", 1, "", "rock_bounce_mode");
 
-   // ==================== 9. MISSILE (10) ====================
+   // ==================== 9. MISSILE (11) ====================
    C("missile_exp_size", "Warhead Size", "Missile", "Increases Missile explosion area", 35, "%");
    C("missile_cd", "Missile Cooldown", "Missile", "Reduces Missile cooldown", -20, "%");
    C("missile_speed", "Jet Thruster", "Missile", "Increases Missile speed", 25, "%");
@@ -397,8 +407,9 @@ namespace BoplDraft {
    U("missile_move", "Remote Pilot", "Missile", "Allows movement while steering Missile", 1, "", "missile_control");
    U("missile_kamikaze", "Kamikaze Speed", "Missile", "Hold Jump while steering Missile to double its speed", 100, "%", "missile_control");
    U("missile_bluetooth", "Bluetooth", "Missile", "Hold Missile again to regain control of active Missiles (multi-missile capable)");
+   U("missile_airstrike", "Airstrike", "Missile", "Reaching the top of the screen rains 5 parallel rockets straight down", 5, "count", null);
 
-   // ==================== 10. SPIKE (10) ====================
+   // ==================== 10. SPIKE (11) ====================
    C("spike_cd", "Spike Cooldown", "Spike", "Reduces Spike cooldown", -20, "%");
    C("spike_size", "Giant Spike", "Spike", "Increases Spike size", 1, "stage");
    R("spike_cap", "Spike Garden", "Spike", "Increases maximum Spikes allowed on screen", 1, 2, 3, "count");
@@ -409,8 +420,9 @@ namespace BoplDraft {
    U("spike_hidden", "Hidden Trap", "Spike", "Retracts after 2s delay and snaps out when enemies approach", 2, "s", null);
    U("spike_omni", "Omnidirectional Coverage", "Spike", "Aim through your platform to place a Spike toward your cursor");
    U("spike_safe", "Home Spikes", "Spike", "You can safely walk on your own Spikes (tinted your color)");
+   U("spike_javelin", "Javelin Spike", "Spike", "Spike detaches after emerging, flies straight out, and sticks to the first surface hit");
 
-   // ==================== 11. TIME STOP (7) ====================
+   // ==================== 11. TIME STOP (8) ====================
    C("time_cd", "Time Cooldown", "Time Stop", "Reduces Time Stop cooldown", -20, "%");
    C("time_channel", "Fast Channel", "Time Stop", "Increases Time Stop channeling speed", 50, "%");
    C("time_duration", "Frozen Epoch", "Time Stop", "Increases Time Stop duration", 30, "%");
@@ -418,8 +430,9 @@ namespace BoplDraft {
    U("time_deflect", "Chrono Parry", "Time Stop", "Deflects up to 1 projectile per cast while channeling");
    U("time_gravity_freeze", "Gravity Freeze", "Time Stop", "Removes gravity for free 360-degree flight during Time Stop");
    R("time_keep_charge", "Stop Motion", "Time Stop", "Cancelling channel subtracts timer instead of resetting to 0", 5.0, 3.5, 2.0, "s");
+   U("time_teleportitis", "Teleportitis", "Time Stop", "Once per cast, dying while channeling teleports you randomly and resets channel timer");
 
-   // ==================== 12. SMOKE (7) ====================
+   // ==================== 12. SMOKE (10) ====================
    C("smoke_cd", "Smoke Cooldown", "Smoke", "Reduces Smoke cooldown", -20, "%");
    C("smoke_speed", "Fast Toss", "Smoke", "Increases Smoke throw speed", 25, "%");
    C("smoke_size", "Dense Cloud", "Smoke", "Increases Smoke cloud size", 1, "stage");
@@ -427,8 +440,11 @@ namespace BoplDraft {
    R("smoke_extra", "Extra Smoke", "Smoke", "Throws additional Smoke grenades", 1, 2, 3, "count");
    U("smoke_line", "Smoke Wall", "Smoke", "Spawns Smoke clouds in a line toward the nearest enemy");
    U("smoke_chain", "Remote Detonation", "Smoke", "Igniting one Smoke cloud sends an expanding wave igniting all clouds");
+   U("smoke_thermal", "Thermal Goggles", "Smoke", "Smoke clouds have lower opacity on your screen so you can see through them");
+   U("smoke_combust", "Spontaneous Combustion", "Smoke", "Every 2nd Smoke throw instantly triggers an explosion on impact");
+   U("smoke_teargas", "Tear Gas", "Smoke", "Players inside Smoke clouds cannot use abilities");
 
-   // ==================== 13. PLATFORM (8) ====================
+   // ==================== 13. PLATFORM (9) ====================
    C("plat_cd", "Platform Cooldown", "Platform", "Reduces Platform cooldown", -20, "%");
    C("plat_resize_speed", "Quick Builder", "Platform", "Increases Platform resize speed", 25, "%");
    C("plat_duration", "Enduring Architect", "Platform", "Increases Platform form duration", 40, "%");
@@ -437,8 +453,9 @@ namespace BoplDraft {
    C("plat_max_size", "Mega Platform", "Platform", "Increases Platform maximum size", 25, "%");
    U("plat_explode", "Explosive Demolition", "Platform", "Your Platforms trigger an explosion whenever deleted or destroyed");
    U("plat_lethal_form", "Hot Blob", "Platform", "Platform is lethal to enemies on contact while forming");
+   U("plat_side_exit", "Side Exit", "Platform", "Hold a direction (W/A/S/D) to choose which of the 4 sides you emerge from");
 
-   // ==================== 14. REVIVAL (9) ====================
+   // ==================== 14. REVIVAL (10) ====================
    C("revive_cd", "Revival Cooldown", "Revival", "Reduces Revival cooldown", -20, "%");
    C("revive_speed", "Swift Return", "Revival", "Increases Revival revive speed", 30, "%");
    R("revive_first_cd", "Early Insurance", "Revival", "Reduces first-use Revival cooldown", -60, -80, -100, "%");
@@ -448,16 +465,18 @@ namespace BoplDraft {
    U("revive_duplicate", "Twin Revival", "Revival", "Spawns a duplicate clone with all weapons on revive");
    U("revive_martyr", "Martyr Bomb", "Revival", "Dying with an active Revival marker triggers a large explosion");
    R("revive_grace", "Grace Period", "Revival", "Dying within 0.5s of casting Revival revives you invulnerable (min 1s CD)", 2, 4, 6, "s");
+   R("revive_clone_gen", "Clone Beacon", "Revival", "Placed Revival periodically spawns a clone with all your weapons", 15, 10, 5, "s");
 
-   // ==================== 15. ROLL (6) ====================
+   // ==================== 15. ROLL (7) ====================
    C("roll_cd", "Roll Cooldown", "Roll", "Reduces Roll cooldown", -20, "%");
    C("roll_channel", "Fast Windup", "Roll", "Increases Roll channeling speed", 25, "%");
    U("roll_hop", "Momentum Transfer", "Roll", "Aim and press Jump while rolling to transfer onto another platform repeatedly");
    U("roll_invinc", "Unstoppable Roll", "Roll", "Invulnerable while rolling");
    U("roll_edge_bounce", "Collision Detection", "Roll", "Reverses Roll direction at stage kill edges instead of dying");
    U("roll_clone", "Sonic Shadow", "Roll", "Spawns a temporary killable clone rolling in the opposite direction");
+   R("roll_hover", "Hover Roll", "Roll", "Fly freely while channeling Roll in mid-air until landing", 40, 70, 100, "%");
 
-   // ==================== 16. SHRINK RAY (8) ====================
+   // ==================== 16. SHRINK RAY (9) ====================
    C("shrink_cd", "Shrink Cooldown", "Shrink Ray", "Reduces Shrink Ray cooldown", -20, "%");
    R("shrink_stage", "Super Shrink", "Shrink Ray", "Shrinks targets by additional size stages", 1, 2, 3, "stage");
    R("shrink_surface_bounce", "Surface Ricochet", "Shrink Ray", "Ray ricochet bounces off surfaces, shrinking hit surfaces too", 1, 2, 3, "count");
@@ -466,16 +485,18 @@ namespace BoplDraft {
    C("shrink_width", "Wide Ray", "Shrink Ray", "Increases Shrink Ray width", 25, "%");
    U("shrink_eat", "Virtual Stomach", "Shrink Ray", "Shooting an edible smaller player immediately eats them");
    R("shrink_mega", "Megalophobia", "Shrink Ray", "Slows nearby smaller players linearly toward you (+20% radius/tier)", 80, 90, 100, "%");
+   U("shrink_shared", "Shared Shrink", "Shrink Ray", "Shrinking a platform also shrinks all players standing on it");
 
-   // ==================== 17. BLACK HOLE (8) ====================
+   // ==================== 17. BLACK HOLE (9) ====================
    C("bh_force", "Singularity Pull", "Black Hole", "Increases pull force (or White Hole push force)", 20, "%");
-   U("bh_white_hole", "White Hole", "Black Hole", "Replaces Black Hole with White Hole (+500% push force and +300% push area)", 500, "%", null);
+   U("bh_white_hole", "White Hole", "Black Hole", "Replaces Black Hole with White Hole (+500% push force and +300% push area)", 500, "%", "bh_mode");
    R("bh_uses", "Extra Singularity", "Black Hole", "Grants additional Black Hole casts per life", 1, 2, 3, "count");
    U("bh_wander", "Wandering Void", "Black Hole", "Black Hole drifts randomly around the arena");
    U("bh_echo", "Void Echo", "Black Hole", "Ranged weapons also fire from your Black Hole (immune to its pull force)");
    U("bh_grow", "Expanding Horizon", "Black Hole", "Black Hole slowly grows in size over time");
    U("bh_eject", "Hawking Burst", "Black Hole", "Eaten projectiles eject in 8 random-angle directions", 8, "count", null);
    R("bh_disco", "Disco Ball", "Black Hole", "Fires a clockwise rotating Beam (starts rotating at 2s delay)", 45, 90, 180, "deg/s");
+   U("bh_world_eater", "World Eater", "Black Hole", "Whenever your Black Hole eats terrain, grow +1 size stage", 1, "stage", "bh_mode");
 
    // ==================== 18. INVISIBILITY (7) ====================
    C("invis_cd", "Cloak Cooldown", "Invisibility", "Reduces Invisibility cooldown", -20, "%");
@@ -497,7 +518,7 @@ namespace BoplDraft {
    U("meteor_bounce", "Shatter Bounce", "Meteor", "Bounces off impacted terrain and destroys it", 1, "", "meteor_impact");
    R("meteor_fireball", "Fire Ball", "Meteor", "Creates a self-safe explosion on impact", 100, 130, 160, "%");
 
-   // ==================== 20. THROW (11) ====================
+   // ==================== 20. THROW (12) ====================
    C("throw_cd", "Throw Cooldown", "Throw", "Reduces Throw cooldown", -20, "%");
    U("throw_ride", "Boulder Rider", "Throw", "Places you on top of your thrown rock");
    U("throw_spike", "Spiked Boulder", "Throw", "Spawns a Spike on the opposite side of picked-up rocks");
@@ -505,23 +526,34 @@ namespace BoplDraft {
    U("throw_zero_g", "Zero-G Rock", "Throw", "Removes gravity from thrown terrain");
    C("throw_force", "Titan Arm", "Throw", "Increases Throw throw force", 25, "%");
    C("throw_pickup", "Quick Lift", "Throw", "Increases terrain pickup speed", 25, "%");
-   R("throw_heavy", "Heavy Hitter", "Throw", "Increases picked-up boulder size without reducing throw distance", 1, 2, 3, "stage");
+   R("throw_heavy", "Heavy Hitter", "Throw", "Increases picked-up boulder size without reducing throw distance", 1, 2, 3, "stage", "throw_size_mode");
    R("throw_ricochet", "Ricochet Boulder", "Throw", "Adds high bounce to thrown boulder's first wall hits", 1, 2, 3, "count");
    U("throw_homing", "Homing Boulder", "Throw", "Thrown terrain gains gentle homing toward the nearest enemy");
    U("throw_spin", "They See Me Rollin", "Throw", "Increases thrown rock initial rotation speed by +500%", 500, "%", null);
+   U("throw_pebble", "Pebble Toss", "Throw", "Picked-up boulders shrink to minimum possible size", 1, "", "throw_size_mode");
 
-   // ==================== 21. PUSH (3) ====================
+   // ==================== 21. PUSH (11) ====================
    C("push_force", "Bulldozer", "Push", "Increases Push push force", 30, "%");
+   C("push_accel", "Quick Push", "Push", "Increases Push acceleration without exceeding top speed", 20, "%");
+   C("push_turn", "Tight Grip", "Push", "Increases Push turning control and reduces drift", 20, "%");
+   C("push_no_rot", "Gyro Stabilizer", "Push", "Reduces rotation of pushed terrain", 20, "%");
    U("push_shrink", "Gorilla Grip", "Push", "Shrinks pushed platform to minimum size");
    U("push_invinc", "Astral Push", "Push", "Invulnerable for up to 5s duration while pushing (Push continues after); +100% cooldown", 5, 100, "s", null);
+   U("push_multitask", "Multitask", "Push", "Your other ability cooldowns still advance while using Push");
+   U("push_steamroller", "Steamroller", "Push", "Pushing terrain for at least 1s makes it lethal to other players on touch", 1, "s", null);
+   U("push_saucer", "Pocket Saucer", "Push", "Use Push mid-air to create and push a temporary platform (releasing deletes it)");
+   U("push_maglock", "Mag-Lock", "Push", "Enemies cannot jump off a platform you are pushing");
+   U("push_precision", "Precision Drive", "Push", "Full platform control: zero rotation, instant max speed, stop, and 8-way turning");
 
-   // ==================== 22. TESLA COIL (4) ====================
+   // ==================== 22. TESLA COIL (6) ====================
    C("tesla_cd", "Tesla Cooldown", "Tesla Coil", "Reduces Tesla Coil cooldown", -20, "%");
    R("tesla_extra", "Tesla Grid", "Tesla Coil", "Increases maximum coils connected in a closed electricity loop", 1, 2, 3, "count");
-   U("tesla_self_coil", "Living Conduit", "Tesla Coil", "You become a coil (immune to own Tesla; 1 fewer placed coil, forming a loop with coils)", 1, "count", null);
+   U("tesla_self_coil", "Living Conduit", "Tesla Coil", "You become a coil (immune to own Tesla; 1 fewer placed coil, forming a loop with coils)", 1, "count", "tesla_self_mode");
    U("tesla_mobile", "Mobile Coils", "Tesla Coil", "Placed Tesla Coils slowly orbit clockwise around their platform");
+   R("tesla_turret", "Arc Turret", "Tesla Coil", "Coils fire lightning bolts at nearby enemies (T2: 2/s, T3: 2x range)", 1, 2, 3, "count");
+   U("tesla_portal", "Tesla Portal", "Tesla Coil", "Touching your own electricity teleports you to the connected Tesla Coil's ground", 1, "", "tesla_self_mode");
 
-   // ==================== 23. MINE (9) ====================
+   // ==================== 23. MINE (10) ====================
    C("mine_exp_size", "Mine Blast", "Mine", "Increases Mine explosion area", 35, "%");
    C("mine_size", "Mega Mine", "Mine", "Increases Mine size", 1, "stage");
    C("mine_cd", "Mine Cooldown", "Mine", "Reduces Mine cooldown", -20, "%");
@@ -531,8 +563,9 @@ namespace BoplDraft {
    R("mine_stealth", "Stealth Mines", "Mine", "Reduces Mine opacity (20% / 10% / 0% for everyone)", 20, 10, 0, "%");
    U("mine_wander", "Wandering Mines", "Mine", "Mines float freely, wander 3x faster randomly, and can travel off-screen", 1, "", "mine_move");
    U("mine_homing", "Stalker Mines", "Mine", "Mines float freely with homing toward the nearest enemy", 1, "", "mine_move");
+   U("mine_launcher", "Mine Launcher", "Mine", "Launches Mines toward your cursor when placed");
 
-   // ==================== 24. TELEPORT (7) ====================
+   // ==================== 24. TELEPORT (8) ====================
    C("tp_cd", "Teleport Cooldown", "Teleport", "Reduces Teleport cooldown", -20, "%");
    C("tp_size", "Wide Portal", "Teleport", "Increases Teleport portal radius", 1, "stage");
    U("tp_mine", "Parting Gift", "Teleport", "Leaves an armed Mine behind when teleporting");
@@ -540,16 +573,19 @@ namespace BoplDraft {
    U("tp_terrain", "World Shifter", "Teleport", "Allows Teleport to swap terrain inside its radius");
    U("tp_refresh", "Temporal Reset", "Teleport", "Resets all other weapon cooldowns on teleport");
    U("tp_safety", "Emergency Recall", "Teleport", "Automatically recalls you to your marker before dying out of bounds");
+   U("tp_echo", "Portal Echo", "Teleport", "Ranged weapons also fire from your placed Teleport marker");
 
-   // ==================== 25. DRILL (6) ====================
+   // ==================== 25. DRILL (8) ====================
    C("drill_cd", "Drill Cooldown", "Drill", "Reduces Drill cooldown", -20, "%");
    C("drill_init_speed", "Turbo Bore", "Drill", "Increases initial Drill speed", 20, "%");
    C("drill_turn", "Sharp Bore", "Drill", "Increases Drill turn speed (-20% turn radius)", 20, "%");
    R("drill_accel", "Deep Accel", "Drill", "Increases Drill acceleration", 20, 40, 60, "%");
    U("drill_air_decel", "Sky Skimmer", "Drill", "Drill through air with negative acceleration", 1, "", "drill_air");
    U("drill_air_invert", "Sky Drill", "Drill", "Drill through air as terrain (touching terrain kills you; max 15s duration)", 15, "s", "drill_air");
+   R("drill_burst", "Bore Dash", "Drill", "Bursts straight toward cursor for half screen height at high speed before normal drilling", 50, 100, 150, "%");
+   R("drill_whirlwind", "Whirlwind", "Drill", "Pulls nearby enemies toward you while drilling", 100, 160, 220, "%");
 
-   // ==================== 26. GRAPPLING HOOK (8) ====================
+   // ==================== 26. GRAPPLING HOOK (9) ====================
    C("hook_cd", "Hook Cooldown", "Grappling Hook", "Reduces Grappling Hook cooldown", -20, "%");
    C("hook_speed", "Fast Hook", "Grappling Hook", "Increases Hook projectile speed", 20, "%");
    C("hook_short", "Short Leash", "Grappling Hook", "Reduces Hook rope length when attached to an enemy", -20, "%");
@@ -558,8 +594,9 @@ namespace BoplDraft {
    U("hook_unbreakable", "Iron Chain", "Grappling Hook", "Enemies cannot break Hook via stretch, jump, or abilities");
    U("hook_silence", "Null Tether", "Grappling Hook", "Hooked enemies cannot use abilities");
    U("hook_swap", "Anchor Swap", "Grappling Hook", "Hooking an enemy immediately swaps positions with them");
+   R("hook_slow", "Weighted Tether", "Grappling Hook", "Slows hooked enemies while attached and for 2s duration after release", 50, 65, 80, "%");
 
-   // ==================== 27. BEAM (12) ====================
+   // ==================== 27. BEAM (13) ====================
    C("beam_width", "Wide Beam", "Beam", "Increases Beam width", 25, "%");
    C("beam_cd", "Beam Cooldown", "Beam", "Reduces Beam cooldown", -20, "%");
    C("beam_channel", "Quick Charge", "Beam", "Increases Beam channeling speed", 25, "%");
@@ -572,8 +609,9 @@ namespace BoplDraft {
    R("beam_edge_bounce", "Mirror Arena", "Beam", "Beam ricochet bounces off screen edges", 1, 2, 3, "count", "beam_edge");
    U("beam_pull", "Tractor Beam", "Beam", "Reverses terrain push force into pull force (+50% force)", 50, "%", null);
    U("beam_permanent", "Tectonic Beam", "Beam", "Permanently displaces terrain (-85% push force)", -85, "%", null);
+   U("beam_safe", "Refraction Shield", "Beam", "You cannot die to your own Beam");
 
-   // ==================== 28. DUPLICATOR (7) ====================
+   // ==================== 28. DUPLICATOR (9) ====================
    C("dupe_cd", "Duplicator Cooldown", "Duplicator", "Reduces Duplicator cooldown", -20, "%");
    C("dupe_terrain_speed", "Rapid Clone", "Duplicator", "Increases terrain duplication speed", 30, "%");
    R("dupe_surface_bounce", "Surface Ricochet", "Duplicator", "Ray ricochet bounces off surfaces, duplicating hit surfaces too", 1, 2, 3, "count");
@@ -581,8 +619,10 @@ namespace BoplDraft {
    U("dupe_keep_weapons", "Armed Clones", "Duplicator", "Duplicated player clones keep all their weapons");
    R("dupe_extra_proj", "Mass Duplication", "Duplicator", "Duplicates additional projectiles (+2 per tier)", 2, 4, 6, "count");
    U("dupe_homing", "Seeking Copies", "Duplicator", "Duplicated projectiles gain homing toward enemies");
+   U("dupe_lethal", "Lethal Clone", "Duplicator", "Your duplicated terrain kills enemies on touch");
+   U("dupe_phylactery", "Terrestrial Phylactery", "Duplicator", "Invulnerable to 1 hit on your own duplicated terrain (destroys it and grants 1s invulnerable)", 1, "s", null);
 
-   // ==================== 29. MAGNET GUN (8) ====================
+   // ==================== 29. MAGNET GUN (9) ====================
    C("magnet_cd", "Magnet Cooldown", "Magnet Gun", "Reduces Magnet Gun cooldown", -20, "%");
    C("magnet_throw", "Rail Throw", "Magnet Gun", "Increases Magnet throw force", 30, "%");
    C("magnet_pull", "Strong Pull", "Magnet Gun", "Increases Magnet pull force", 30, "%");
@@ -591,6 +631,7 @@ namespace BoplDraft {
    C("magnet_range", "Long Reach", "Magnet Gun", "Increases Magnet pull range", 25, "%");
    U("magnet_ripper", "Platform Ripper", "Magnet Gun", "Pull and fling small platforms and boulders at double throw force", 100, "%", null);
    R("magnet_supercharge", "Supercharge Catch", "Magnet Gun", "Caught projectiles gain size stages and +50% speed when fired", 1, 2, 3, "stage");
+   R("magnet_printer", "Ammo Printer", "Magnet Gun", "While holding a projectile, fires a copy periodically", 1.0, 0.66, 0.33, "s");
 
    // ==================== DEVIL'S BARGAINS / NEGATIVE PERKS (19) ====================
    Neg("neg_echolocation", "Echolocation", "You see only sonar hits around you and your clones", "All choices next draft are for your chosen weapon (Unique > Rare > Common)", CurseRewardKind.AllChoicesChosenWeaponPrioritized, true, 1, "");

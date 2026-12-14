@@ -44,6 +44,7 @@ namespace BoplDraft {
   static readonly FieldInfo DetBeamReflF = AccessTools.Field(typeof(DetPhysics), "beamIsReflected");
   static readonly FieldInfo DetBeamRolesF = AccessTools.Field(typeof(DetPhysics), "beamRoles");
   static readonly FieldInfo DetDupListF = AccessTools.Field(typeof(DetPhysics), "duplicatedObjects");
+  static readonly FieldInfo TpiFixTransF = AccessTools.Field(typeof(TeleportIndicator), "fixTrans");
 
   static readonly Dictionary<int, Fix> BaseQuantumWallDur = new Dictionary<int, Fix>();
   static readonly Dictionary<int, Fix> BaseQuantumMinDur = new Dictionary<int, Fix>();
@@ -51,10 +52,13 @@ namespace BoplDraft {
   static readonly Dictionary<int, Fix> BaseBeamAngSpd = new Dictionary<int, Fix>();
   static readonly Dictionary<int, Fix> BaseBeamMaxTime = new Dictionary<int, Fix>();
   static readonly Dictionary<int, Fix> BaseBeamMaxTimeAir = new Dictionary<int, Fix>();
+  static readonly Dictionary<int, int> DupeEffectOwnerById = new Dictionary<int, int>();
+  static readonly List<RaycastInformation> BlinkRayHitBuf = new List<RaycastInformation>(16);
 
   static int currentRayShooterId = -1;
   static string currentRayWeapon = null;
   static ShootQuantum currentQuantumShooter = null;
+  static int activeDupeEffectOwner = -1;
   static bool insideModRay;
   static bool emittingChildBeam;
 
@@ -62,6 +66,8 @@ namespace BoplDraft {
    BaseQuantumWallDur.Clear(); BaseQuantumMinDur.Clear();
    BaseDupeShakeDur.Clear();
    BaseBeamAngSpd.Clear(); BaseBeamMaxTime.Clear(); BaseBeamMaxTimeAir.Clear();
+   DupeEffectOwnerById.Clear();
+   activeDupeEffectOwner = -1;
   }
 
   public static void InstallPatches(Harmony h) {
@@ -83,6 +89,8 @@ namespace BoplDraft {
    h.Patch(AccessTools.Method(typeof(ShootDuplicator), "DuplicateObject"), new HarmonyMethod(typeof(WeaponPerks_RaysAndBeams), "DupeObjectPrefix"), new HarmonyMethod(typeof(WeaponPerks_RaysAndBeams), "DupeObjectPostfix"));
    h.Patch(AccessTools.Method(typeof(ShootDuplicator), "FanOut"), new HarmonyMethod(typeof(WeaponPerks_RaysAndBeams), "DupeFanOutPrefix"), null);
    h.Patch(AccessTools.Method(typeof(ShootDuplicator), "duplicateBoplBody"), new HarmonyMethod(typeof(WeaponPerks_RaysAndBeams), "DupeBoplBodyPrefix"), new HarmonyMethod(typeof(WeaponPerks_RaysAndBeams), "DupeBoplBodyPostfix"));
+   h.Patch(AccessTools.Method(typeof(DuplicatePlatformEffect), "Initialize"), null, new HarmonyMethod(typeof(WeaponPerks_RaysAndBeams), "DupePlatformEffectInitPostfix"));
+   h.Patch(AccessTools.Method(typeof(DuplicatePlatformEffect), "UpdateSim"), new HarmonyMethod(typeof(WeaponPerks_RaysAndBeams), "DupePlatformEffectUpdatePrefix"), new HarmonyMethod(typeof(WeaponPerks_RaysAndBeams), "DupePlatformEffectUpdatePostfix"));
    h.Patch(AccessTools.Method(typeof(DetPhysics), "DeleteObjectFromDuplicateListWithId"), new HarmonyMethod(typeof(WeaponPerks_RaysAndBeams), "DupeDeleteCapPrefix"), null);
 
    // Beam
@@ -91,6 +99,7 @@ namespace BoplDraft {
    h.Patch(AccessTools.Method(typeof(Beam), "UpdateBeam"), new HarmonyMethod(typeof(WeaponPerks_RaysAndBeams), "BeamAimLockPrefix"), null);
    h.Patch(AccessTools.Method(typeof(DetPhysics), "AddBeamBody"), new HarmonyMethod(typeof(WeaponPerks_RaysAndBeams), "DetAddBeamPrefix"), new HarmonyMethod(typeof(WeaponPerks_RaysAndBeams), "DetAddBeamPostfix"));
    h.Patch(AccessTools.Method(typeof(DetPhysics), "renderBeams"), null, new HarmonyMethod(typeof(WeaponPerks_RaysAndBeams), "DetRenderBeamsPostfix"));
+   h.Patch(AccessTools.Method(typeof(PlayerCollision), "killPlayer"), new HarmonyMethod(typeof(WeaponPerks_RaysAndBeams), "BeamSelfSafePrefix"), null);
   }
 
   public static void ApplyStatic(GameObject go, int pid, string wep) {
@@ -266,6 +275,7 @@ namespace BoplDraft {
 
    int surfBounces = (int)Math.Round(PerkRuntime.Val(pid, "blink_surface_bounce"));
    int edgeBounces = PerkRuntime.Has(pid, "blink_edge_bounce") ? (int)Math.Round(PerkRuntime.Val(pid, "blink_edge_bounce")) : 0;
+   int pierces = (int)Math.Round(PerkRuntime.Val(pid, "blink_pierce"));
    bool autoAim = PerkRuntime.Has(pid, "blink_autoaim");
 
    // Black Hole Void Echo Unique (fire copy from owned black holes!)
@@ -275,8 +285,15 @@ namespace BoplDraft {
      __instance.Shoot(bhOrigin, bhDir, ref hf, pid, false);
     });
    }
+   // Teleport Portal Echo Unique (fire copy from owned teleport markers!)
+   if (!__4 && !PerkRuntime.SuppressTeleportEcho && PerkRuntime.Has(pid, "tp_echo")) {
+    WeaponPerks_Mobility.EchoRayFromTeleports(pid, __1, delegate(Vec2 tpOrigin, Vec2 tpDir) {
+     bool hf = false;
+     __instance.Shoot(tpOrigin, tpDir, ref hf, pid, false);
+    });
+   }
 
-   if (surfBounces <= 0 && edgeBounces <= 0 && !autoAim) {
+   if (surfBounces <= 0 && edgeBounces <= 0 && pierces <= 0 && !autoAim) {
     currentRayShooterId = pid;
     currentRayWeapon = "Blink Gun";
     currentQuantumShooter = __instance;
@@ -288,7 +305,7 @@ namespace BoplDraft {
    currentRayWeapon = "Blink Gun";
    currentQuantumShooter = __instance;
    try {
-    RunMultiBounceBlink(__instance, __0, Vec2.NormalizedSafe(__1), ref __2, pid, surfBounces, edgeBounces, autoAim);
+    RunMultiBounceBlink(__instance, __0, Vec2.NormalizedSafe(__1), ref __2, pid, surfBounces, edgeBounces, pierces, autoAim);
    } finally {
     insideModRay = false;
     currentRayShooterId = -1;
@@ -298,14 +315,34 @@ namespace BoplDraft {
    return false;
   }
 
-  static void RunMultiBounceBlink(ShootQuantum sq, Vec2 origin, Vec2 dir, ref bool hasFired, int pid, int surfBounces, int edgeBounces, bool autoAim) {
+  static RaycastInformation RaycastSkipIds(Vec2 origin, Vec2 dir, Fix maxDist, LayerMask mask, HashSet<int> skipIds) {
+   var dp = DetPhysics.Get();
+   if (skipIds == null || skipIds.Count == 0) return dp.RaycastToClosest(origin, dir, maxDist, mask);
+   BlinkRayHitBuf.Clear();
+   dp.RaycastAll(origin, dir, maxDist, mask, BlinkRayHitBuf, 16);
+   RaycastInformation best = default(RaycastInformation);
+   Fix bestDist = maxDist + Fix.One;
+   for (int i = 0; i < BlinkRayHitBuf.Count; i++) {
+    var rh = BlinkRayHitBuf[i];
+    if (!(bool)rh) continue;
+    if (skipIds.Contains(rh.pp.instanceId)) continue;
+    if (rh.nearDist < bestDist) {
+     bestDist = rh.nearDist;
+     best = rh;
+    }
+   }
+   return best;
+  }
+
+  static void RunMultiBounceBlink(ShootQuantum sq, Vec2 origin, Vec2 dir, ref bool hasFired, int pid, int surfBounces, int edgeBounces, int pierces, bool autoAim) {
    Fix maxDist = QuantumMaxDistF != null ? (Fix)QuantumMaxDistF.GetValue(sq) : (Fix)100L;
    int waterLayer = LayerMask.NameToLayer("Water");
    int wallLayer = LayerMask.NameToLayer("wall");
    bool usedWater = false;
-   int totalSteps = 1 + surfBounces + edgeBounces + 2;
+   var piercedIds = new HashSet<int>();
+   int totalSteps = 1 + surfBounces + edgeBounces + pierces + 3;
    for (int step = 0; step < totalSteps; step++) {
-    var hit = DetPhysics.Get().RaycastToClosest(origin, dir, maxDist, sq.collisionMask);
+    var hit = RaycastSkipIds(origin, dir, maxDist, sq.collisionMask, piercedIds);
     Fix edgeDist = Fix.Zero; Vec2 edgePos = Vec2.zero; Vec2 edgeNorm = Vec2.up; bool edgeWater = false;
     bool hasEdge = edgeBounces > 0 && IntersectScreenEdge(origin, dir, maxDist, out edgeDist, out edgePos, out edgeNorm, out edgeWater);
 
@@ -315,6 +352,7 @@ namespace BoplDraft {
       if (!usedWater || edgeBounces > 0) {
        if (usedWater) edgeBounces--;
        usedWater = true;
+       piercedIds.Clear();
        origin = hit.nearPos + Vec2.up * (Fix)0.2;
        dir = ComputeReflectedDir(dir, origin, Vec2.up, pid, autoAim);
        continue;
@@ -325,9 +363,32 @@ namespace BoplDraft {
      SpawnMultiRayVisual(sq.RaycastParticlePrefab, sq.RaycastParticleHitPrefab, (Vector2)origin, (Vector2)dir, (float)hit.nearDist, true, normal, pid);
      // Affect hit surface/object!
      sq.BlinkObject(hit, origin, dir, normal, ref hasFired, pid, step > 0);
+
+     // Phase Piercer Rare: prioritize piercing through objects/terrain unless paired with Surface Ricochet
+     // AND continuing straight would miss everything and go off screen (with no Screen Ricochet bounces left)!
+     if (pierces > 0) {
+      bool shouldBounceInstead = false;
+      Vec2 pierceOrigin = hit.nearPos + dir * (Fix)0.12;
+      if (hit.layer == wallLayer && surfBounces > 0 && edgeBounces <= 0) {
+       var lookSkip = new HashSet<int>(piercedIds);
+       lookSkip.Add(hit.pp.instanceId);
+       var ahead = RaycastSkipIds(pierceOrigin, dir, maxDist, sq.collisionMask, lookSkip);
+       if (!(bool)ahead || ahead.layer == waterLayer) {
+        shouldBounceInstead = true;
+       }
+      }
+      if (!shouldBounceInstead) {
+       pierces--;
+       piercedIds.Add(hit.pp.instanceId);
+       origin = pierceOrigin;
+       continue;
+      }
+     }
+
      // Surface bounce?
      if (hit.layer == wallLayer && surfBounces > 0) {
       surfBounces--;
+      piercedIds.Clear();
       origin = hit.nearPos + normal * (Fix)0.35;
       dir = ComputeReflectedDir(dir, origin, normal, pid, autoAim);
       continue;
@@ -336,6 +397,7 @@ namespace BoplDraft {
     } else if (hasEdge && edgeBounces > 0) {
      SpawnMultiRayVisual(sq.RaycastParticlePrefab, sq.RaycastParticleHitPrefab, (Vector2)origin, (Vector2)dir, (float)edgeDist, true, edgeNorm, pid);
      edgeBounces--;
+     piercedIds.Clear();
      origin = edgePos + edgeNorm * (Fix)0.35;
      dir = ComputeReflectedDir(dir, origin, edgeNorm, pid, autoAim);
      continue;
@@ -651,6 +713,13 @@ namespace BoplDraft {
      __instance.Shoot(bhOrigin, bhDir, ref hf, pid, false);
     });
    }
+   // Teleport Portal Echo Unique
+   if (!__4 && !PerkRuntime.SuppressTeleportEcho && PerkRuntime.Has(pid, "tp_echo")) {
+    WeaponPerks_Mobility.EchoRayFromTeleports(pid, __1, delegate(Vec2 tpOrigin, Vec2 tpDir) {
+     bool hf = false;
+     __instance.Shoot(tpOrigin, tpDir, ref hf, pid, false);
+    });
+   }
 
    int surfBounces = (int)Math.Round(PerkRuntime.Val(pid, isGrow ? "grow_surface_bounce" : "shrink_surface_bounce"));
    int edgeBounces = PerkRuntime.Has(pid, isGrow ? "grow_edge_bounce" : "shrink_edge_bounce") ? (int)Math.Round(PerkRuntime.Val(pid, isGrow ? "grow_edge_bounce" : "shrink_edge_bounce")) : 0;
@@ -727,7 +796,7 @@ namespace BoplDraft {
    hasFired = true;
   }
 
-  // Virtual Stomach Unique (Shrink Ray eats edible players) & Centrifugal Force Unique (Growth Ray knocks players off hit platform outwards)!
+  // Virtual Stomach (Shrink), Shared Shrink (Shrink), Pop (Growth), & Centrifugal Force (Growth)!
   public static bool ScaleApplyPrefix(ShootScaleChange __instance, RaycastInformation __0, Vec2 __1, Vec2 __2, ref bool __3, int __4) {
    if (!Plugin.Active || __instance == null || __4 <= 0 || __0.pp.fixTrans == null) return true;
    bool isGrow = __instance.blackHoleGrowthInverse01 > Fix.Zero;
@@ -748,6 +817,67 @@ namespace BoplDraft {
       if (outDir == Vec2.zero) outDir = Vec2.up;
       phy.UnGround(true, false);
       pb.externalVelocity += outDir * (Fix)34L;
+     }
+    }
+    return true;
+   }
+
+   // Pop Unique (Growth Ray): hitting a player big enough to eat you kills them!
+   if (isGrow && PerkRuntime.Has(__4, "grow_pop") && __0.layer == LayerMask.NameToLayer("Player")) {
+    var vicGo = __0.pp.fixTrans.gameObject;
+    var vicCol = vicGo != null ? vicGo.GetComponent<PlayerCollision>() : null;
+    if (vicCol != null && !vicCol.IsDestroyed && !vicCol.IsInvulnerable) {
+     int vicPid = vicCol.GetPlayerId();
+     var ph = PlayerHandler.Get();
+     var caster = ph != null ? ph.GetPlayer(__4) : null;
+     if (vicPid > 0 && vicPid != __4 && caster != null) {
+      Fix scaleDiffReq = (Fix)0.49;
+      var allSlimes = Resources.FindObjectsOfTypeAll<SlimeController>();
+      for (int i = 0; i < allSlimes.Length; i++) {
+       var sc = allSlimes[i];
+       if (sc == null || sc.IsDestroyed || !sc.gameObject.scene.IsValid() || sc.playerNumber != vicPid) continue;
+       if (SlimeScaleDiffF != null) scaleDiffReq = (Fix)SlimeScaleDiffF.GetValue(sc);
+       break;
+      }
+      Fix vicScale = __0.pp.fixTrans.Scale;
+      if (vicScale - caster.Scale >= scaleDiffReq) {
+       if (!insideModRay && ScaleSpawnRayM != null) {
+        try { ScaleSpawnRayM.Invoke(__instance, new object[] { (Vector2)__1, (Vector2)__2, (float)__0.nearDist, true, false }); } catch { }
+       }
+       vicCol.killPlayer(__4, true, false, CauseOfDeath.Other);
+       try { AudioManager.Get().Play("explosion"); } catch { }
+       __3 = true;
+       return false;
+      }
+     }
+    }
+   }
+
+   // Shared Shrink Unique (Shrink Ray): shrinking a platform also shrinks all players standing on it!
+   if (!isGrow && PerkRuntime.Has(__4, "shrink_shared") && __0.layer == LayerMask.NameToLayer("wall")) {
+    var srr = __0.pp.fixTrans.GetComponent<StickyRoundedRectangle>();
+    if (srr != null && !srr.IsDestroyed && __instance.ScaleChangerPrefab != null) {
+     var ph = PlayerHandler.Get();
+     var phys = UObj.FindObjectsOfType<PlayerPhysics>();
+     int prevShooter = currentRayShooterId;
+     currentRayShooterId = __4;
+     try {
+      for (int i = 0; i < phys.Length; i++) {
+       var phy = phys[i];
+       if (phy == null || phy.IsDestroyed || !phy.gameObject.activeInHierarchy) continue;
+       if (!phy.IsGrounded() || phy.getAttachedGround() != srr) continue;
+       var holder = phy.GetComponent<IPlayerIdHolder>();
+       int targetPid = holder != null ? holder.GetPlayerId() : 0;
+       var targetPlayer = targetPid > 0 && ph != null ? ph.GetPlayer(targetPid) : null;
+       if (targetPlayer == null) continue;
+       var changer = FixTransform.InstantiateFixed(__instance.ScaleChangerPrefab, Vec2.zero);
+       if (changer != null) {
+        changer.player = targetPlayer;
+        changer.victim = phy.GetComponent<IPhysicsCollider>();
+       }
+      }
+     } finally {
+      currentRayShooterId = prevShooter;
      }
     }
     return true;
@@ -819,6 +949,12 @@ namespace BoplDraft {
      __instance.Shoot(bhOrigin, bhDir, ref hf, pid, false);
     });
    }
+   if (!__4 && !PerkRuntime.SuppressTeleportEcho && PerkRuntime.Has(pid, "tp_echo")) {
+    WeaponPerks_Mobility.EchoRayFromTeleports(pid, __1, delegate(Vec2 tpOrigin, Vec2 tpDir) {
+     bool hf = false;
+     __instance.Shoot(tpOrigin, tpDir, ref hf, pid, false);
+    });
+   }
 
    int surfBounces = (int)Math.Round(PerkRuntime.Val(pid, "dupe_surface_bounce"));
    if (surfBounces <= 0) {
@@ -879,8 +1015,32 @@ namespace BoplDraft {
    PerkRuntime.DuplicationDepth++;
   }
 
-  public static void DupeObjectPostfix() {
+  public static void DupeObjectPostfix(GameObject __result) {
    PerkRuntime.DuplicationDepth = Math.Max(0, PerkRuntime.DuplicationDepth - 1);
+   if (!Plugin.Active || __result == null) return;
+   int owner = activeDupeEffectOwner > 0 ? activeDupeEffectOwner : activeDupePlayerId;
+   if (owner <= 0) return;
+   var srr = __result.GetComponent<StickyRoundedRectangle>();
+   if (srr != null && !srr.IsDestroyed) {
+    PerkRuntime.DuplicatedPlatformOwnerByRR[srr.GetInstanceID()] = owner;
+   }
+  }
+
+  public static void DupePlatformEffectInitPostfix(DuplicatePlatformEffect __instance) {
+   if (!Plugin.Active || __instance == null || activeDupePlayerId <= 0) return;
+   DupeEffectOwnerById[__instance.GetInstanceID()] = activeDupePlayerId;
+  }
+
+  public static void DupePlatformEffectUpdatePrefix(DuplicatePlatformEffect __instance) {
+   if (!Plugin.Active || __instance == null) return;
+   int owner;
+   if (DupeEffectOwnerById.TryGetValue(__instance.GetInstanceID(), out owner)) {
+    activeDupeEffectOwner = owner;
+   }
+  }
+
+  public static void DupePlatformEffectUpdatePostfix() {
+   activeDupeEffectOwner = -1;
   }
 
   public static bool DupeApplyPrefix(ShootDuplicator __instance, RaycastInformation __0, Vec2 __1, Vec2 __2, GameObject __3, Vec2 __4, Vec2 __5, int __6, int __7, ref bool __8, bool __9) {
@@ -1086,6 +1246,15 @@ namespace BoplDraft {
    if (wMul != Fix.One) __0.scale = __0.scale * wMul;
   }
 
+  // Refraction Shield Unique (Beam): you cannot die to your own Beam!
+  public static bool BeamSelfSafePrefix(PlayerCollision __instance, int __0, CauseOfDeath __3) {
+   if (!Plugin.Active || __instance == null) return true;
+   if (__3 == CauseOfDeath.Beamed && __0 > 0 && __0 == __instance.GetPlayerId() && PerkRuntime.Has(__0, "beam_safe")) {
+    return false;
+   }
+   return true;
+  }
+
   public static void DetAddBeamPostfix(DetPhysics __instance, DetPhysics.BeamBody __0) {
    if (!Plugin.Active || PerkRuntime.SuppressDiscoBeamRecursion || emittingChildBeam || __0.ownerId <= 0) return;
    int pid = __0.ownerId;
@@ -1093,8 +1262,9 @@ namespace BoplDraft {
    int edgeBounces = (int)Math.Round(PerkRuntime.Val(pid, "beam_edge_bounce"));
    bool edgeWrap = PerkRuntime.Has(pid, "beam_edge_wrap");
    bool bhEcho = !PerkRuntime.SuppressBlackHoleEcho && PerkRuntime.Has(pid, "bh_echo");
+   bool tpEcho = !PerkRuntime.SuppressTeleportEcho && PerkRuntime.Has(pid, "tp_echo");
 
-   if (terrainBounces <= 0 && edgeBounces <= 0 && !edgeWrap && !bhEcho) return;
+   if (terrainBounces <= 0 && edgeBounces <= 0 && !edgeWrap && !bhEcho && !tpEcho) return;
 
    emittingChildBeam = true;
    try {
@@ -1111,6 +1281,20 @@ namespace BoplDraft {
       DetPhysics.BeamBody copy = __0;
       copy.id = __0.id + 400 + i;
       copy.position = bh.dCircle.position + __0.direction * (bh.dCircle.radius + (Fix)1.2);
+      __instance.AddBeamBody(copy);
+     }
+    }
+    // Portal Echo Unique (Teleport): echo beam from each owned Teleport marker!
+    if (tpEcho) {
+     var inds = UObj.FindObjectsOfType<TeleportIndicator>();
+     for (int i = 0; i < inds.Length; i++) {
+      var ind = inds[i];
+      if (ind == null || ind.IsDestroyed || !ind.gameObject.activeInHierarchy || ind.ownerId != pid) continue;
+      var indFt = TpiFixTransF != null ? TpiFixTransF.GetValue(ind) as FixTransform : ind.GetComponent<FixTransform>();
+      if (indFt == null) continue;
+      DetPhysics.BeamBody copy = __0;
+      copy.id = __0.id + 550 + i;
+      copy.position = indFt.position + __0.direction * (Fix)0.8;
       __instance.AddBeamBody(copy);
      }
     }

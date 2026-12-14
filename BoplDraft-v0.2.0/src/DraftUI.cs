@@ -150,16 +150,34 @@ namespace BoplDraft {
     if ((Plugin.State == DraftPhase.Initial || Plugin.State == DraftPhase.Draft) && !DraftNet.CanLocalAct) return;
 
     int id = Plugin.Turn == null ? -1 : Plugin.Turn.Id;
+    Player offlineTurnPlayer = GetOfflineDraftTurnPlayer();
     if (id != lastTurn || lastPhase != Plugin.State || lastReplacement != Plugin.Replacement) {
-     focus = -1; usingKeyboardNav = false;
+     bool startGamepadFocus = offlineTurnPlayer != null && !offlineTurnPlayer.UsesKeyboardAndMouse;
+     focus = startGamepadFocus ? 0 : -1;
+     usingKeyboardNav = startGamepadFocus;
      lastTurn = id; lastPhase = Plugin.State; lastReplacement = Plugin.Replacement;
      if (Plugin.State == DraftPhase.Initial || Plugin.State == DraftPhase.Ready) RefreshSaveInfo();
     }
+
+    // Gamepad Select button toggles TAB Builds Inspector ONLY while that gamepad player is choosing their perk!
+    if (offlineTurnPlayer != null && !offlineTurnPlayer.UsesKeyboardAndMouse && Plugin.Match != null) {
+     Gamepad activePad = ResolvePlayerGamepad(offlineTurnPlayer);
+     if (activePad != null && activePad.selectButton.wasPressedThisFrame) {
+      inspector = !inspector;
+      if (!inspector) { confirmRestartRound = false; confirmLoadSave = false; }
+      if (inspector) { sandboxEditor = false; RefreshSaveInfo(); }
+      lastNav = Time.realtimeSinceStartup;
+      return;
+     }
+    }
+
     if (inspector || sandboxEditor) return;
     int count = NavigationCount();
     if (count <= 0) return;
     int delta = 0; bool choose = false, reroll = false, skip = false, back = false;
-    if (k != null) {
+
+    bool allowKeyboardForDraft = offlineTurnPlayer == null || offlineTurnPlayer.UsesKeyboardAndMouse;
+    if (k != null && allowKeyboardForDraft) {
      if (k.leftArrowKey.wasPressedThisFrame || k.upArrowKey.wasPressedThisFrame) delta = -1;
      if (k.rightArrowKey.wasPressedThisFrame || k.downArrowKey.wasPressedThisFrame) delta = 1;
      choose = k.enterKey.wasPressedThisFrame || k.numpadEnterKey.wasPressedThisFrame;
@@ -180,12 +198,17 @@ namespace BoplDraft {
       }
      }
     }
-    foreach (var pad in Gamepad.all) {
-     if (pad.dpad.left.wasPressedThisFrame || pad.dpad.up.wasPressedThisFrame) delta = -1;
-     if (pad.dpad.right.wasPressedThisFrame || pad.dpad.down.wasPressedThisFrame) delta = 1;
-     if (pad.buttonSouth.wasPressedThisFrame) choose = true;
-     if (pad.buttonNorth.wasPressedThisFrame) reroll = true;
-     if (pad.buttonEast.wasPressedThisFrame) back = true;
+
+    // In offline draft, ONLY the active turn player's gamepad can control navigation & picks!
+    if (offlineTurnPlayer != null) {
+     if (!offlineTurnPlayer.UsesKeyboardAndMouse) {
+      Gamepad activePad = ResolvePlayerGamepad(offlineTurnPlayer);
+      if (activePad != null) ReadGamepadDraftInput(activePad, ref delta, ref choose, ref reroll, ref skip, ref back);
+     }
+    } else {
+     foreach (var pad in Gamepad.all) {
+      ReadGamepadDraftInput(pad, ref delta, ref choose, ref reroll, ref skip, ref back);
+     }
     }
     if (delta != 0) {
      usingKeyboardNav = true;
@@ -257,6 +280,46 @@ namespace BoplDraft {
    foreach (var kv in stagedOnlineBuilds) {
     DraftNet.SubmitOnlineSandboxBuild(BuildSnapshot.FromBuild(kv.Value));
    }
+  }
+
+  static Player GetOfflineDraftTurnPlayer() {
+   if (Plugin.Online || Plugin.Turn == null) return null;
+   if (Plugin.State != DraftPhase.Initial && Plugin.State != DraftPhase.Draft) return null;
+   var ph = PlayerHandler.Get();
+   return ph != null ? ph.GetPlayer(Plugin.Turn.Id) : null;
+  }
+
+  static Gamepad ResolvePlayerGamepad(Player p) {
+   if (p == null) return null;
+   var gp = p.inputDevice as Gamepad;
+   if (gp != null) return gp;
+   if (p.inputDevice != null) {
+    int devId = p.inputDevice.deviceId;
+    foreach (var g in Gamepad.all) {
+     if (g != null && g.deviceId == devId) return g;
+    }
+   }
+   return null;
+  }
+
+  static bool CanMouseControlDraftSelection() {
+   Player tp = GetOfflineDraftTurnPlayer();
+   return tp == null || tp.UsesKeyboardAndMouse;
+  }
+
+  void ReadGamepadDraftInput(Gamepad pad, ref int delta, ref bool choose, ref bool reroll, ref bool skip, ref bool back) {
+   if (pad == null) return;
+   if (pad.dpad.left.wasPressedThisFrame || pad.dpad.up.wasPressedThisFrame) delta = -1;
+   if (pad.dpad.right.wasPressedThisFrame || pad.dpad.down.wasPressedThisFrame) delta = 1;
+   if (delta == 0 && Time.realtimeSinceStartup - lastNav >= 0.22f) {
+    Vector2 ls = pad.leftStick.ReadValue();
+    if (ls.x < -0.55f || ls.y > 0.55f) { delta = -1; lastNav = Time.realtimeSinceStartup; }
+    else if (ls.x > 0.55f || ls.y < -0.55f) { delta = 1; lastNav = Time.realtimeSinceStartup; }
+   }
+   if (pad.buttonSouth.wasPressedThisFrame) choose = true;
+   if (pad.buttonNorth.wasPressedThisFrame) reroll = true;
+   if (pad.buttonWest.wasPressedThisFrame) skip = true;
+   if (pad.buttonEast.wasPressedThisFrame) back = true;
   }
 
   void QueueUI(System.Action a) { if (pending == null) pending = a; }
@@ -962,18 +1025,23 @@ namespace BoplDraft {
    bool compactGrid = count >= 6;
 
    int activeCard = -1;
+   bool allowMouseDraft = CanMouseControlDraftSelection();
    if (canAct && !inspector) {
-    Vector2 mp = Event.current.mousePosition;
-    if ((mp - lastMousePos).sqrMagnitude > 2f) {
-     lastMousePos = mp;
-     usingKeyboardNav = false;
-     focus = -1;
-    }
     int mouseCard = -1;
-    for (int i = 0; i < count; i++) {
-     if (cardRects[i].Contains(mp)) { mouseCard = i; break; }
+    if (allowMouseDraft) {
+     Vector2 mp = Event.current.mousePosition;
+     if ((mp - lastMousePos).sqrMagnitude > 2f) {
+      lastMousePos = mp;
+      usingKeyboardNav = false;
+      focus = -1;
+     }
+     for (int i = 0; i < count; i++) {
+      if (cardRects[i].Contains(mp)) { mouseCard = i; break; }
+     }
+     activeCard = usingKeyboardNav ? (focus >= 0 && focus < count ? focus : -1) : mouseCard;
+    } else {
+     activeCard = focus >= 0 && focus < count ? focus : -1;
     }
-    activeCard = usingKeyboardNav ? (focus >= 0 && focus < count ? focus : -1) : mouseCard;
     if (Event.current.type == EventType.Repaint) {
      sbyte localHover = (sbyte)activeCard;
      Plugin.HoveredCardIndex = localHover;
@@ -982,7 +1050,7 @@ namespace BoplDraft {
    }
 
    for (int i = 0; i < count; i++) {
-    DrawCard(cardRects[i], Plugin.Cards[i], b, i, canAct && !inspector, isReveal, activeCard == i, compactGrid);
+    DrawCard(cardRects[i], Plugin.Cards[i], b, i, canAct && !inspector, isReveal, activeCard == i, compactGrid, allowMouseDraft);
    }
 
    RoundBox(new Rect(36, 594, 1208, 82), Alpha(Ink, 0.90f), Alpha(Mint, 0.25f), 1.5f);
@@ -1008,12 +1076,12 @@ namespace BoplDraft {
     int rerollFocusIdx = count;
     int skipFocusIdx = count + (b.Credits > 0 ? 1 : 0);
     if (canSkip) {
-     if (Action(new Rect(830, 608, 210, 53), "REROLL (" + b.Credits + ")  /  R", usingKeyboardNav && b.Credits > 0 && focus == rerollFocusIdx, !inspector && b.Credits > 0, Gold)) QueueUI(() => Plugin.Reroll());
-     if (Action(new Rect(1050, 608, 178, 53), "SKIP PICK  /  S", usingKeyboardNav && focus == skipFocusIdx, !inspector, Coral)) QueueUI(() => Plugin.Skip());
-     TextAt(new Rect(37, 685, 1205, 25), "Mouse or arrows + Enter  |  1-" + Math.Min(9, count) + " quick select  |  R to reroll  |  S to skip  |  TAB to inspect builds", Text(14, Muted, TextAnchor.MiddleCenter));
+     if (Action(new Rect(830, 608, 210, 53), "REROLL (" + b.Credits + ")  /  R", usingKeyboardNav && b.Credits > 0 && focus == rerollFocusIdx, !inspector && b.Credits > 0, Gold) && allowMouseDraft) QueueUI(() => Plugin.Reroll());
+     if (Action(new Rect(1050, 608, 178, 53), "SKIP PICK  /  S", usingKeyboardNav && focus == skipFocusIdx, !inspector, Coral) && allowMouseDraft) QueueUI(() => Plugin.Skip());
+     TextAt(new Rect(37, 685, 1205, 25), allowMouseDraft ? ("Mouse or arrows + Enter  |  1-" + Math.Min(9, count) + " quick select  |  R to reroll  |  S to skip  |  TAB to inspect builds") : "Gamepad D-Pad/Stick + A to choose  |  Y to reroll  |  X to skip  |  Select to inspect builds", Text(14, Muted, TextAnchor.MiddleCenter));
     } else {
-     if (Action(new Rect(925, 608, 303, 53), "REROLL (" + b.Credits + ")  /  R", usingKeyboardNav && focus == rerollFocusIdx, !inspector && b.Credits > 0, Gold)) QueueUI(() => Plugin.Reroll());
-     TextAt(new Rect(37, 685, 1205, 25), "Mouse or arrows + Enter  |  1-" + Math.Min(9, count) + " quick select  |  R to reroll  |  TAB to inspect builds", Text(14, Muted, TextAnchor.MiddleCenter));
+     if (Action(new Rect(925, 608, 303, 53), "REROLL (" + b.Credits + ")  /  R", usingKeyboardNav && focus == rerollFocusIdx, !inspector && b.Credits > 0, Gold) && allowMouseDraft) QueueUI(() => Plugin.Reroll());
+     TextAt(new Rect(37, 685, 1205, 25), allowMouseDraft ? ("Mouse or arrows + Enter  |  1-" + Math.Min(9, count) + " quick select  |  R to reroll  |  TAB to inspect builds") : "Gamepad D-Pad/Stick + A to choose  |  Y to reroll  |  Select to inspect builds", Text(14, Muted, TextAnchor.MiddleCenter));
     }
    } else {
     if (Action(new Rect(925, 608, 303, 53), inspector ? "CLOSE BUILDS  /  TAB" : "INSPECT BUILDS  /  TAB", false, true)) inspector = !inspector;
@@ -1059,7 +1127,7 @@ namespace BoplDraft {
    return rects;
   }
 
-  void DrawCard(Rect baseRect, Card c, Build b, int i, bool canAct, bool isReveal, bool isLocalActive, bool compact) {
+  void DrawCard(Rect baseRect, Card c, Build b, int i, bool canAct, bool isReveal, bool isLocalActive, bool compact, bool allowMouse = true) {
    PerkDef p = c.Kind == Kind.Perk ? Catalog.Perk(c.Id) : null;
    bool isCurse = p != null && p.IsNegative;
    Color rarity = c.Kind == Kind.Weapon ? Mint : (p != null ? RarityColors[Math.Min(RarityColors.Length - 1, (int)p.Rarity)] : White);
@@ -1209,7 +1277,7 @@ namespace BoplDraft {
    }
 
    GUI.color = oldGui;
-   if (canAct && GUI.Button(r, GUIContent.none, GUIStyle.none)) QueueUI(() => Activate(i));
+   if (canAct && allowMouse && GUI.Button(r, GUIContent.none, GUIStyle.none)) QueueUI(() => Activate(i));
   }
 
   static string FormatPendingGuarantees(Build b) {
@@ -1246,6 +1314,7 @@ namespace BoplDraft {
   }
 
   void Loadout(Build b) {
+   bool allowMouseDraft = CanMouseControlDraftSelection();
    if (IsEcholocationPicker()) {
     TextAt(new Rect(36, 165, 1208, 48), "Echolocation Bargain: choose a weapon — all choices next draft will be for that weapon (Unique > Rare > Common).", subtitle);
     int totalOpts = b.Weapons.Count;
@@ -1259,10 +1328,10 @@ namespace BoplDraft {
      TextAt(new Rect(r.x + 16, r.y + 12, r.width - 32, 26), "EQUIPPED WEAPON", Text(13, CursePurple, TextAnchor.MiddleCenter, true, false));
      Icon(new Rect(r.center.x - 52, r.y + 48, 104, 104), b.Weapons[i]);
      TextAt(new Rect(r.x + 12, r.y + 168, r.width - 24, 48), b.Weapons[i], FitSingleLine(b.Weapons[i], r.width - 28f, 22, 14, White, TextAnchor.MiddleCenter, true));
-     if (Action(new Rect(r.x + 18, r.y + 228, r.width - 36, 38), "CHOOSE WEAPON", focus == i, true, Gold)) QueueUI(() => Activate(slot));
+     if (Action(new Rect(r.x + 18, r.y + 228, r.width - 36, 38), "CHOOSE WEAPON", focus == i, true, Gold) && allowMouseDraft) QueueUI(() => Activate(slot));
     }
     int backIdx = b.Weapons.Count;
-    if (Action(new Rect(490, 535, 300, 48), "BACK TO CARDS", focus == backIdx)) QueueUI(() => Activate(backIdx));
+    if (Action(new Rect(490, 535, 300, 48), "BACK TO CARDS", focus == backIdx) && allowMouseDraft) QueueUI(() => Activate(backIdx));
     TextAt(new Rect(36, 605, 1208, 54), "All choices in your next draft will belong to the selected weapon, prioritizing Unique, then Rare, then Common.", Text(16, Muted, TextAnchor.MiddleCenter));
     return;
    }
@@ -1276,13 +1345,13 @@ namespace BoplDraft {
     TextAt(new Rect(r.x + 16, r.y + 12, r.width - 32, 26), "EQUIPPED SLOT " + (i + 1), Text(14, Muted, TextAnchor.MiddleCenter, true));
     Icon(new Rect(r.center.x - 55, r.y + 48, 110, 110), b.Weapons[i]);
     TextAt(new Rect(r.x + 12, r.y + 170, r.width - 24, 48), b.Weapons[i], center);
-    if (Action(new Rect(r.x + 18, r.y + 230, r.width - 36, 36), "REPLACE", focus == i)) QueueUI(() => Activate(slot));
+    if (Action(new Rect(r.x + 18, r.y + 230, r.width - 36, 36), "REPLACE", focus == i) && allowMouseDraft) QueueUI(() => Activate(slot));
    }
    if (Plugin.State == DraftPhase.Draft) {
-    if (Action(new Rect(360, 535, 270, 48), "BACK TO CARDS", focus == b.Weapons.Count)) QueueUI(() => Activate(b.Weapons.Count));
-    if (Action(new Rect(650, 535, 270, 48), "SKIP PICK  /  S", false, true, Coral)) QueueUI(() => Plugin.Skip());
+    if (Action(new Rect(360, 535, 270, 48), "BACK TO CARDS", focus == b.Weapons.Count) && allowMouseDraft) QueueUI(() => Activate(b.Weapons.Count));
+    if (Action(new Rect(650, 535, 270, 48), "SKIP PICK  /  S", false, true, Coral) && allowMouseDraft) QueueUI(() => Plugin.Skip());
    } else {
-    if (Action(new Rect(490, 535, 300, 48), "BACK TO CARDS", focus == b.Weapons.Count)) QueueUI(() => Activate(b.Weapons.Count));
+    if (Action(new Rect(490, 535, 300, 48), "BACK TO CARDS", focus == b.Weapons.Count) && allowMouseDraft) QueueUI(() => Activate(b.Weapons.Count));
    }
    TextAt(new Rect(36, 605, 1208, 54), "Weapon perks stay saved when unequipped. Reacquire that weapon to reactivate them.", Text(17, Muted, TextAnchor.MiddleCenter));
   }

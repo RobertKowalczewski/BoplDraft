@@ -60,14 +60,22 @@ public static class CoreTests {
    DraftConfig.ResetAllToDefaults();
    var weapons = Weapons();
    Check(weapons.Count == 29, "roster count 29");
-   Check(Catalog.Perks.Count == 266, "catalog count 266 (got " + Catalog.Perks.Count + ")");
+   Check(Catalog.Perks.Count == 307, "catalog count 307 (got " + Catalog.Perks.Count + ")");
    Check(Catalog.Perk("gen_scavenger") == null, "Scavenger removed");
    Check(Catalog.Perk("time_rewind") == null, "Temporal Anchor removed");
    Check(Catalog.Perk("push_slow") == null, "Sticky Push removed");
    Check(Catalog.Perk("tesla_rod") == null, "Lightning Rod removed");
    Check(Catalog.Perk("push_shrink").Name == "Gorilla Grip", "Crushing Grip renamed to Gorilla Grip");
    Check(Catalog.Perk("spike_boomerang").Name == "Parting Shot", "Boomerang Spike renamed to Parting Shot");
-   Check(String.IsNullOrEmpty(Catalog.Perk("tesla_extra").ExclusiveGroup) && String.IsNullOrEmpty(Catalog.Perk("tesla_self_coil").ExclusiveGroup), "Living Conduit and Tesla Grid no longer mutually exclusive");
+   Check(String.IsNullOrEmpty(Catalog.Perk("tesla_extra").ExclusiveGroup) && Catalog.Perk("tesla_self_coil").ExclusiveGroup == "tesla_self_mode" && Catalog.Perk("tesla_portal").ExclusiveGroup == "tesla_self_mode", "Living Conduit & Tesla Portal mutually exclusive, both compatible with Tesla Grid");
+   // Verify new batch of 41 perks & exclusivities
+   Check(Catalog.Perk("grenade_larpa") != null && Math.Abs(Catalog.Perk("grenade_larpa").Val(0) - 1.0) < 1e-6 && Math.Abs(Catalog.Perk("grenade_larpa").Val(2) - 0.25) < 1e-6, "grenade_larpa tiers");
+   Check(Catalog.Perk("bow_barrage") != null && Math.Abs(Catalog.Perk("bow_barrage").Val(2) - 3.0) < 1e-6, "bow_barrage tiers");
+   Check(Catalog.Perk("gust_cannon") != null && Math.Abs(Catalog.Perk("gust_cannon").Val(0) - 100.0) < 1e-6 && Math.Abs(Catalog.Perk("gust_cannon").Val(2) - 300.0) < 1e-6, "gust_cannon tiers");
+   Check(Catalog.Perk("revive_clone_gen") != null && Math.Abs(Catalog.Perk("revive_clone_gen").Val(0) - 15.0) < 1e-6 && Math.Abs(Catalog.Perk("revive_clone_gen").Val(2) - 5.0) < 1e-6, "revive_clone_gen tiers");
+   Check(Catalog.Perk("roll_hover") != null && Math.Abs(Catalog.Perk("roll_hover").Val(0) - 40.0) < 1e-6 && Math.Abs(Catalog.Perk("roll_hover").Val(2) - 100.0) < 1e-6, "roll_hover tiers");
+   Check(Catalog.Perk("hook_slow") != null && Math.Abs(Catalog.Perk("hook_slow").Val(0) - 50.0) < 1e-6 && Math.Abs(Catalog.Perk("hook_slow").Val(2) - 80.0) < 1e-6, "hook_slow tiers");
+   Check(Catalog.Perk("magnet_printer") != null && Math.Abs(Catalog.Perk("magnet_printer").Val(0) - 1.0) < 1e-6 && Math.Abs(Catalog.Perk("magnet_printer").Val(2) - 0.33) < 1e-6, "magnet_printer tiers");
    Check(PerkFormatting.Colorize("Reduces cooldown and explosion area").Contains("<color="), "PerkFormatting colorizes keywords");
    Check(Math.Abs(Catalog.Perk("invis_speed").Val(0) - 40.0) < 1e-6 && Math.Abs(Catalog.Perk("invis_speed").Val(1) - 80.0) < 1e-6 && Math.Abs(Catalog.Perk("invis_speed").Val(2) - 120.0) < 1e-6, "Phantom Sprint 40/80/120");
    Check(Catalog.Perks.Count(p => p.IsNegative) == 19, "19 Devil's Bargain negative perks");
@@ -153,6 +161,27 @@ public static class CoreTests {
    Check(!ep.Eligible(Catalog.Perk("dash_length")), "Longer Dash hidden once Mach Speed owned");
    Check(exclEng.Choose(ep, new Card(Kind.Perk, "meteor_bounce")), "pick Shatter Bounce");
    Check(!ep.Eligible(Catalog.Perk("meteor_spike")), "Tectonic Spike excluded by Shatter Bounce");
+   var excl2 = new Engine(weapons, Catalog.Perks, 456, 10);
+   var ep2 = excl2.Add(1, 0);
+   excl2.Choose(ep2, new Card(Kind.Weapon, "Rock"));
+   excl2.Choose(ep2, new Card(Kind.Weapon, "Black Hole"));
+   excl2.Choose(ep2, new Card(Kind.Weapon, "Push"));
+   Check(excl2.Choose(ep2, new Card(Kind.Perk, "rock_sticky")), "pick Adhesive Boulder");
+   Check(!ep2.Eligible(Catalog.Perk("rock_bounce")), "Pinball Rock excluded by Adhesive Boulder");
+   Check(excl2.Choose(ep2, new Card(Kind.Perk, "bh_world_eater")), "pick World Eater");
+   Check(!ep2.Eligible(Catalog.Perk("bh_white_hole")), "White Hole excluded by World Eater");
+   Check(ep2.Eligible(Catalog.Perk("push_accel")) && ep2.Eligible(Catalog.Perk("push_turn")) && ep2.Eligible(Catalog.Perk("push_no_rot")), "Push control commons eligible before Precision Drive");
+   Check(excl2.Choose(ep2, new Card(Kind.Perk, "push_precision")), "pick Precision Drive");
+   Check(!ep2.Eligible(Catalog.Perk("push_accel")) && !ep2.Eligible(Catalog.Perk("push_turn")) && !ep2.Eligible(Catalog.Perk("push_no_rot")), "Push control commons hidden once Precision Drive owned");
+   var excl3 = new Engine(weapons, Catalog.Perks, 789, 10);
+   var ep3 = excl3.Add(1, 0);
+   excl3.Choose(ep3, new Card(Kind.Weapon, "Throw"));
+   excl3.Choose(ep3, new Card(Kind.Weapon, "Tesla Coil"));
+   Check(excl3.Choose(ep3, new Card(Kind.Perk, "throw_pebble")), "pick Pebble Toss");
+   Check(!ep3.Eligible(Catalog.Perk("throw_heavy")), "Heavy Hitter excluded by Pebble Toss");
+   Check(excl3.Choose(ep3, new Card(Kind.Perk, "tesla_portal")), "pick Tesla Portal");
+   Check(!ep3.Eligible(Catalog.Perk("tesla_self_coil")), "Living Conduit excluded by Tesla Portal");
+   Check(ep3.Eligible(Catalog.Perk("tesla_extra")), "Tesla Grid compatible with Tesla Portal");
 
    // Test Focused Loadout (-1 weapon slot right to left, allowing 0 weapons at Tier 3!)
    teamEng.Choose(p1, new Card(Kind.Weapon, "Dash"));

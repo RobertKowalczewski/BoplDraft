@@ -16,6 +16,7 @@ namespace BoplDraft {
   public const uint Push = 1u << 13;
   public const uint RoundSpawn = 1u << 14;
   public const uint ReviveGrace = 1u << 15;
+  public const uint Phylactery = 1u << 16;
  }
 
  internal sealed class SmokeDetonationWave {
@@ -260,6 +261,19 @@ namespace BoplDraft {
   public static readonly Dictionary<int, int> FormingHotPlatforms = new Dictionary<int, int>();
   public static readonly Dictionary<int, Color> FormingHotPlatOrigColor = new Dictionary<int, Color>();
   public static bool SuppressDiscoBeamRecursion;
+  public static readonly Dictionary<int, Fix> HookSlowTimers = new Dictionary<int, Fix>();
+  public static readonly Dictionary<int, double> HookSlowPct = new Dictionary<int, double>();
+  public static readonly HashSet<int> TearGasSilencedSlimes = new HashSet<int>();
+  public static readonly Dictionary<int, int> MagLockPusherByRR = new Dictionary<int, int>();
+  public static readonly Dictionary<int, int> DuplicatedPlatformOwnerByRR = new Dictionary<int, int>();
+  public static readonly Dictionary<int, Fix> PhylacteryInvulnTimers = new Dictionary<int, Fix>();
+  public static readonly HashSet<int> TimeStopTeleportitisUsed = new HashSet<int>();
+  public static readonly Dictionary<int, int> SmokeThrowCountByPlayer = new Dictionary<int, int>();
+  public static readonly Dictionary<int, Fix> TeslaPortalImmunity = new Dictionary<int, Fix>();
+  public static readonly HashSet<int> PocketSaucerRRIds = new HashSet<int>();
+  public static readonly Dictionary<int, Fix> ReviveCloneGenTimers = new Dictionary<int, Fix>();
+  public static bool SuppressTeleportEcho;
+  static readonly FieldInfo SmokeChildSpriteF = AccessTools.Field(typeof(FlammableSmoke), "childSpriteRen");
 
   public static readonly List<DelayedExplosionTask> DelayedExplosions = new List<DelayedExplosionTask>();
   public static readonly List<HomingEntry> HomingObjects = new List<HomingEntry>();
@@ -497,6 +511,18 @@ namespace BoplDraft {
    FormingHotPlatforms.Clear();
    FormingHotPlatOrigColor.Clear();
    SuppressDiscoBeamRecursion = false;
+   HookSlowTimers.Clear();
+   HookSlowPct.Clear();
+   TearGasSilencedSlimes.Clear();
+   MagLockPusherByRR.Clear();
+   DuplicatedPlatformOwnerByRR.Clear();
+   PhylacteryInvulnTimers.Clear();
+   TimeStopTeleportitisUsed.Clear();
+   SmokeThrowCountByPlayer.Clear();
+   TeslaPortalImmunity.Clear();
+   PocketSaucerRRIds.Clear();
+   ReviveCloneGenTimers.Clear();
+   SuppressTeleportEcho = false;
    DelayedExplosions.Clear();
    HomingObjects.Clear();
    Decoys.Clear();
@@ -920,6 +946,7 @@ namespace BoplDraft {
 
    TickSpawnInvulnerability(dt);
    TickReviveGraceInvuln(dt);
+   TickPhylacteryInvuln(dt);
    TickDelayedExplosions(dt);
    TickSmokeWaves(dt);
    TickImpersonations(dt);
@@ -931,10 +958,55 @@ namespace BoplDraft {
    TickJetpacks(dt);
    TickRemoteMissiles(dt);
    WeaponPerks_Projectiles.TickBluetoothMissiles(dt);
+   WeaponPerks_Projectiles.TickProjectilePerks(dt);
+   WeaponPerks_Mobility.TickMobilityPerks(dt);
    TickWinchZips(dt);
    TickTectonicPlatforms(dt);
    WeaponPerks_ArenaAndSpells.TickArenaPerks(dt);
    NegativePerks.TickSimulation(dt);
+  }
+
+  static void TickPhylacteryInvuln(Fix dt) {
+   var expired = new HashSet<int>();
+   if (PhylacteryInvulnTimers.Count > 0) {
+    var keys = PhylacteryInvulnTimers.Keys.OrderBy(k => k).ToList();
+    for (int i = 0; i < keys.Count; i++) {
+     int pid = keys[i];
+     Fix rem = PhylacteryInvulnTimers[pid] - GameTime.FixedDeltaTime(pid, dt);
+     if (rem <= Fix.Zero) {
+      PhylacteryInvulnTimers.Remove(pid);
+      expired.Add(pid);
+     } else {
+      PhylacteryInvulnTimers[pid] = rem;
+     }
+    }
+   }
+   if (PhylacteryInvulnTimers.Count > 0 || expired.Count > 0) {
+    var cols = UObj.FindObjectsOfType<PlayerCollision>();
+    for (int i = 0; i < cols.Length; i++) {
+     var col = cols[i];
+     if (col == null || col.IsDestroyed) continue;
+     int pid = GetCollisionPlayerId(col);
+     if (pid <= 0) continue;
+     if (PhylacteryInvulnTimers.ContainsKey(pid)) {
+      var sc = col.GetComponent<SlimeController>();
+      if (sc == null || !ActiveDecoySlimes.Contains(sc.GetInstanceID())) {
+       col.SetInvulnerable(true, InvulnBits.Phylactery);
+      }
+     } else if (expired.Contains(pid)) {
+      col.SetInvulnerable(false, InvulnBits.Phylactery);
+     }
+    }
+    if (expired.Count > 0) {
+     var allCols = Resources.FindObjectsOfTypeAll<PlayerCollision>();
+     for (int i = 0; i < allCols.Length; i++) {
+      var col = allCols[i];
+      if (col == null || col.IsDestroyed || !col.gameObject.scene.IsValid()) continue;
+      int pid = GetCollisionPlayerId(col);
+      if (pid <= 0 || expired.Contains(pid)) col.SetInvulnerable(false, InvulnBits.Phylactery);
+     }
+    }
+   }
   }
 
   public static void RenderInGameCurseOverlays() {
@@ -1270,10 +1342,24 @@ namespace BoplDraft {
   }
 
   static void TickSmokeExposure(Fix dt) {
-   if (GameTime.IsTimeStopped() || SmokeOwnerById.Count == 0) return;
+   TearGasSilencedSlimes.Clear();
+   if (GameTime.IsTimeStopped()) return;
    var smokes = UObj.FindObjectsOfType<FlammableSmoke>();
    if (smokes.Length == 0) { SmokeExposureBySlime.Clear(); return; }
    var slimes = UObj.FindObjectsOfType<SlimeController>();
+   // Thermal Goggles: online = lower opacity on owner's screen; offline = lower opacity on clouds the owner is inside
+   bool onlineThermal = false;
+   if (GameLobby.isOnlineGame && PlayerHandler.Get() != null) {
+    var plist = PlayerHandler.Get().PlayerList();
+    for (int i = 0; i < plist.Count; i++) {
+     var pl = plist[i];
+     if (pl != null && pl.IsLocalPlayer && Has(pl.Id, "smoke_thermal")) {
+      onlineThermal = true;
+      break;
+     }
+    }
+   }
+   var thermalSmokes = new HashSet<int>();
    for (int i = 0; i < slimes.Length; i++) {
     var sc = slimes[i];
     if (sc == null || sc.IsDestroyed || !sc.gameObject.activeInHierarchy) continue;
@@ -1281,22 +1367,28 @@ namespace BoplDraft {
     Vec2 pos = sc.GetPos();
     int toxicOwner = -1;
     Fix minThreshold = (Fix)999L;
+    bool inTearGas = false;
+    bool slimeHasThermal = !GameLobby.isOnlineGame && Has(sc.playerNumber, "smoke_thermal");
     for (int j = 0; j < smokes.Length; j++) {
      var sm = smokes[j];
      if (sm == null || sm.IsDestroyed || !sm.gameObject.activeInHierarchy) continue;
-     int owner;
-     if (!SmokeOwnerById.TryGetValue(sm.GetInstanceID(), out owner)) continue;
-     int lvl = Level(owner, "smoke_toxic");
-     if (lvl <= 0) continue;
      var dc = sm.GetComponent<DPhysicsCircle>();
      if (dc == null) continue;
      Fix rad = dc.radius + (Fix)0.5;
-     if (Vec2.SqrMagnitude(pos - dc.position) <= rad * rad) {
+     if (Vec2.SqrMagnitude(pos - dc.position) > rad * rad) continue;
+     int smId = sm.GetInstanceID();
+     if (slimeHasThermal) thermalSmokes.Add(smId);
+     int owner;
+     if (!SmokeOwnerById.TryGetValue(smId, out owner)) continue;
+     if (Has(owner, "smoke_teargas")) inTearGas = true;
+     int lvl = Level(owner, "smoke_toxic");
+     if (lvl > 0) {
       Fix th = FixFromDouble(Val(owner, "smoke_toxic"));
       if (th < minThreshold) { minThreshold = th; toxicOwner = owner; }
      }
     }
     int sid = sc.GetInstanceID();
+    if (inTearGas) TearGasSilencedSlimes.Add(sid);
     if (toxicOwner >= 0) {
      Fix cur;
      SmokeExposureBySlime.TryGetValue(sid, out cur);
@@ -1310,6 +1402,32 @@ namespace BoplDraft {
     } else {
      // Resets immediately on leaving smoke (per Q22)
      SmokeExposureBySlime.Remove(sid);
+    }
+   }
+   // Apply Thermal Goggles visual alpha cleanly (purely visual, zero sim impact)
+   for (int j = 0; j < smokes.Length; j++) {
+    var sm = smokes[j];
+    if (sm == null || sm.IsDestroyed || !sm.gameObject.activeInHierarchy) continue;
+    bool lowAlpha = onlineThermal || thermalSmokes.Contains(sm.GetInstanceID());
+    float targetA = lowAlpha ? 0.25f : 1f;
+    var srs = sm.GetComponentsInChildren<SpriteRenderer>(true);
+    for (int k = 0; k < srs.Length; k++) {
+     if (srs[k] == null) continue;
+     Color c = srs[k].color;
+     if (Mathf.Abs(c.a - targetA) > 0.02f) {
+      c.a = targetA;
+      srs[k].color = c;
+     }
+    }
+    if (SmokeChildSpriteF != null) {
+     var csr = SmokeChildSpriteF.GetValue(sm) as SpriteRenderer;
+     if (csr != null) {
+      Color c = csr.color;
+      if (Mathf.Abs(c.a - targetA) > 0.02f) {
+       c.a = targetA;
+       csr.color = c;
+      }
+     }
     }
    }
   }
@@ -1384,6 +1502,28 @@ namespace BoplDraft {
      Fix rem = DrowsyTimers[pid] - GameTime.FixedDeltaTime(pid, dt);
      if (rem <= Fix.Zero) DrowsyTimers.Remove(pid);
      else DrowsyTimers[pid] = rem;
+    }
+   }
+   // Grappling Hook Weighted Tether slow timers
+   if (HookSlowTimers.Count > 0) {
+    var keys = HookSlowTimers.Keys.ToList();
+    for (int i = 0; i < keys.Count; i++) {
+     int sid = keys[i];
+     Fix rem = HookSlowTimers[sid] - dt;
+     if (rem <= Fix.Zero) {
+      HookSlowTimers.Remove(sid);
+      HookSlowPct.Remove(sid);
+     } else HookSlowTimers[sid] = rem;
+    }
+   }
+   // Tesla Portal re-teleport immunity timers
+   if (TeslaPortalImmunity.Count > 0) {
+    var keys = TeslaPortalImmunity.Keys.ToList();
+    for (int i = 0; i < keys.Count; i++) {
+     int pid = keys[i];
+     Fix rem = TeslaPortalImmunity[pid] - GameTime.FixedDeltaTime(pid, dt);
+     if (rem <= Fix.Zero) TeslaPortalImmunity.Remove(pid);
+     else TeslaPortalImmunity[pid] = rem;
     }
    }
   }

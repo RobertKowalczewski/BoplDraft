@@ -7,6 +7,23 @@ using UnityEngine;
 using UObj = UnityEngine.Object;
 
 namespace BoplDraft {
+ internal sealed class LarpaGrenadeEntry {
+  public BoplBody Body;
+  public BoplBody Prefab;
+  public int OwnerId;
+  public Fix Interval;
+  public Fix Timer;
+ }
+
+ internal sealed class BowBarrageEntry {
+  public int OwnerId;
+  public Vec2 Dir;
+  public Fix Speed;
+  public BoplBody Prefab;
+  public Fix Delay;
+  public int ExtraFan;
+ }
+
  internal static class WeaponPerks_Projectiles {
   static readonly FieldInfo TiInfoF = AccessTools.Field(typeof(ThrowItem2), "playerInfo");
   static readonly FieldInfo TiBodyF = AccessTools.Field(typeof(ThrowItem2), "grenadeBody");
@@ -67,6 +84,11 @@ namespace BoplDraft {
   static readonly Dictionary<int, Fix> BaseThrowQuick = new Dictionary<int, Fix>();
   static readonly Dictionary<int, int> BaseThrowFrames = new Dictionary<int, int>();
   static readonly HashSet<int> AppliedItems = new HashSet<int>();
+  static readonly List<LarpaGrenadeEntry> LarpaGrenades = new List<LarpaGrenadeEntry>();
+  static readonly HashSet<int> LarpaCopyIds = new HashSet<int>();
+  static readonly List<BowBarrageEntry> PendingBowBarrages = new List<BowBarrageEntry>();
+  static readonly HashSet<int> AirstrikeChildIds = new HashSet<int>();
+  static readonly HashSet<int> CombustSmokeIds = new HashSet<int>();
   static bool insideSmokeDetonation;
 
   public static void ResetCaches() {
@@ -74,6 +96,11 @@ namespace BoplDraft {
    BaseSparkRot.Clear(); BaseSparkStart.Clear();
    BaseThrowSpeed.Clear(); BaseThrowQuick.Clear(); BaseThrowFrames.Clear();
    AppliedItems.Clear();
+   LarpaGrenades.Clear();
+   LarpaCopyIds.Clear();
+   PendingBowBarrages.Clear();
+   AirstrikeChildIds.Clear();
+   CombustSmokeIds.Clear();
    insideSmokeDetonation = false;
   }
 
@@ -273,6 +300,45 @@ namespace BoplDraft {
    bool isSmoke = firedBody.GetComponent<SmokeGrenadeExplode2>() != null;
    bool isMine = firedBody.GetComponent<Mine>() != null;
 
+   // Mine Launcher Unique: launch placed Mines straight toward cursor like a Magnet Gun throw!
+   if (isMine && PerkRuntime.Has(pid, "mine_launcher")) {
+    var mp = PlayerHandler.Get() != null ? PlayerHandler.Get().GetPlayer(pid) : null;
+    Vec2 launchDir = mp != null ? Vec2.NormalizedSafe(mp.AimVector()) : dir;
+    if (launchDir == Vec2.zero) launchDir = dir;
+    dir = launchDir;
+    firedBody.velocity = launchDir * (Fix)22L;
+    firedBody.AddForce(launchDir * (Fix)22L * pScale, ForceMode2D.Impulse);
+    impulseMag = Fix.Max(impulseMag, (Fix)28L * pScale);
+   }
+
+   // Spontaneous Combustion Unique (Smoke): every 2nd throw instantly detonates on impact!
+   bool thisSmokeCombusts = false;
+   if (isSmoke && PerkRuntime.Has(pid, "smoke_combust")) {
+    int cnt;
+    PerkRuntime.SmokeThrowCountByPlayer.TryGetValue(pid, out cnt);
+    cnt++;
+    PerkRuntime.SmokeThrowCountByPlayer[pid] = cnt;
+    if (cnt % 2 == 0) {
+     thisSmokeCombusts = true;
+     CombustSmokeIds.Add(firedBody.gameObject.GetInstanceID());
+    }
+   }
+
+   // Larpa Rare (Grenade): thrown grenades drop stationary gravity-affected copies every 1s/0.5s/0.25s (copies don't inherit)
+   Fix larpaInterval = Fix.Zero;
+   if (isGrenade && PerkRuntime.Has(pid, "grenade_larpa")) {
+    larpaInterval = PerkRuntime.FixFromDouble(PerkRuntime.Val(pid, "grenade_larpa"));
+    if (larpaInterval > Fix.Zero && !LarpaCopyIds.Contains(firedBody.GetInstanceID())) {
+     LarpaGrenades.Add(new LarpaGrenadeEntry {
+      Body = firedBody,
+      Prefab = __instance.ItemPrefab ?? PerkRuntime.GrenadePrefab,
+      OwnerId = pid,
+      Interval = larpaInterval,
+      Timer = larpaInterval
+     });
+    }
+   }
+
    int extra = 0;
    if (isGrenade) extra = (int)Math.Round(PerkRuntime.Val(pid, "grenade_extra"));
    else if (isSmoke) extra = (int)Math.Round(PerkRuntime.Val(pid, "smoke_extra"));
@@ -281,13 +347,32 @@ namespace BoplDraft {
     Vec2[] dirs = PerkRuntime.BuildFanDirections(dir, extra, 10.0);
     for (int i = 1; i < dirs.Length; i++) {
      Vec2 spawnPos = firedBody.position + dirs[i] * (Fix)0.8;
-     SpawnExtraThrownItem(__instance.ItemPrefab, spawnPos, dirs[i] * impulseMag, pid, isGrenade, true);
+     var ex = SpawnExtraThrownItem(__instance.ItemPrefab, spawnPos, dirs[i] * impulseMag, pid, isGrenade, true);
+     if (ex != null) {
+      if (thisSmokeCombusts) CombustSmokeIds.Add(ex.gameObject.GetInstanceID());
+      if (isGrenade && larpaInterval > Fix.Zero) {
+       LarpaGrenades.Add(new LarpaGrenadeEntry {
+        Body = ex,
+        Prefab = __instance.ItemPrefab ?? PerkRuntime.GrenadePrefab,
+        OwnerId = pid,
+        Interval = larpaInterval,
+        Timer = larpaInterval
+       });
+      }
+     }
     }
    }
 
    // Black Hole Void Echo Unique: echo Grenade, Smoke, Mine from owned black holes!
    if (!PerkRuntime.SuppressBlackHoleEcho && (isGrenade || isSmoke || isMine) && PerkRuntime.Has(pid, "bh_echo") && __instance.ItemPrefab != null) {
     WeaponPerks_ArenaAndSpells.EchoProjectileFromBlackHoles(pid, dir, impulseMag, __instance.ItemPrefab, isGrenade, false);
+   }
+   // Teleport Portal Echo Unique: echo Grenade, Smoke, Mine from owned Teleport markers!
+   if (!PerkRuntime.SuppressTeleportEcho && (isGrenade || isSmoke || isMine) && PerkRuntime.Has(pid, "tp_echo") && __instance.ItemPrefab != null) {
+    BoplBody tpPrefab = __instance.ItemPrefab;
+    WeaponPerks_Mobility.EchoProjectileFromTeleports(pid, dir, delegate(Vec2 sp, Vec2 sd) {
+     SpawnExtraThrownItem(tpPrefab, sp, sd * impulseMag, pid, isGrenade, true);
+    });
    }
   }
 
@@ -446,9 +531,10 @@ namespace BoplDraft {
    if (pid <= 0) return true;
    int sizeStages = (int)Math.Round(PerkRuntime.Val(pid, "smoke_size"));
    bool lineMode = PerkRuntime.Has(pid, "smoke_line");
+   bool combust = CombustSmokeIds.Remove(__instance.gameObject.GetInstanceID());
    Fix scale = Fix.One + PerkRuntime.GrowthStageDelta(sizeStages);
 
-   if (!lineMode && sizeStages <= 0 && !PerkRuntime.Has(pid, "smoke_toxic")) return true;
+   if (!lineMode && sizeStages <= 0 && !PerkRuntime.Has(pid, "smoke_toxic") && !PerkRuntime.Has(pid, "smoke_teargas") && !combust) return true;
 
    var ft = SmokeExplodeFtF != null ? SmokeExplodeFtF.GetValue(__instance) as FixTransform : __instance.GetComponent<FixTransform>();
    Vec2 origin = ft != null ? ft.position : Vec2.zero;
@@ -466,17 +552,20 @@ namespace BoplDraft {
      Vec2 pos = origin + dir * (spacing * (Fix)i);
      PerkRuntime.SpawnSmokeCloud(pos, scale, pid);
     }
+    if (combust) PerkRuntime.SpawnExplosion(origin, scale, pid, true);
     return false;
    }
 
-   // Circle mode with size/toxic tracking
+   // Circle mode with size/toxic/teargas/combust tracking
    if (__instance.cloudOffsets != null && __instance.cloudOffsets.Length > 0) {
     for (int i = 0; i < __instance.cloudOffsets.Length; i++) {
      Vec2 pos = origin + __instance.cloudOffsets[i] * __instance.spread;
      PerkRuntime.SpawnSmokeCloud(pos, scale, pid);
     }
+    if (combust) PerkRuntime.SpawnExplosion(origin, scale, pid, true);
     return false;
    }
+   if (combust) PerkRuntime.SpawnExplosion(origin, scale, pid, true);
    return true;
   }
 
@@ -604,9 +693,37 @@ namespace BoplDraft {
     }
    }
 
+   // Barrage Rare (+1/+2/+3 follow-up volleys right after first shot; stacks with Multi-Shot up to 16 arrows!)
+   int barrage = (int)Math.Round(PerkRuntime.Val(pid, "bow_barrage"));
+   if (barrage > 0 && prefab != null && primary != null) {
+    Fix bSpeed = Vec2.Magnitude(primary.velocity);
+    for (int k = 1; k <= barrage; k++) {
+     PendingBowBarrages.Add(new BowBarrageEntry {
+      OwnerId = pid,
+      Dir = dir,
+      Speed = bSpeed,
+      Prefab = prefab,
+      Delay = (Fix)0.11 * (Fix)k,
+      ExtraFan = extra
+     });
+    }
+   }
+
    // Black Hole Void Echo Unique
    if (!PerkRuntime.SuppressBlackHoleEcho && PerkRuntime.Has(pid, "bh_echo") && prefab != null && primary != null) {
     WeaponPerks_ArenaAndSpells.EchoProjectileFromBlackHoles(pid, dir, Vec2.Magnitude(primary.velocity), prefab, false, true);
+   }
+   // Teleport Portal Echo Unique
+   if (!PerkRuntime.SuppressTeleportEcho && PerkRuntime.Has(pid, "tp_echo") && prefab != null && primary != null) {
+    Fix tpSpeed = Vec2.Magnitude(primary.velocity);
+    WeaponPerks_Mobility.EchoProjectileFromTeleports(pid, dir, delegate(Vec2 sp, Vec2 sd) {
+     var a = FixTransform.InstantiateFixed(prefab, sp);
+     a.velocity = sd * tpSpeed;
+     a.up = sd;
+     var proj = a.GetComponent<Projectile>();
+     if (proj != null) { proj.SetPlayerId(pid); proj.DelayedEnableHurtOwner((Fix)0.3); }
+     ConfigureArrow(a, pid);
+    });
    }
   }
 
@@ -773,6 +890,20 @@ namespace BoplDraft {
    if (!PerkRuntime.SuppressBlackHoleEcho && PerkRuntime.Has(pid, "bh_echo") && PerkRuntime.MissilePrefab != null) {
     Vec2 dir = Vec2.NormalizedSafe(mb.velocity);
     if (dir != Vec2.zero) WeaponPerks_ArenaAndSpells.EchoProjectileFromBlackHoles(pid, dir, Vec2.Magnitude(mb.velocity), PerkRuntime.MissilePrefab, false, false);
+   }
+   // Teleport Portal Echo Unique
+   if (!PerkRuntime.SuppressTeleportEcho && PerkRuntime.Has(pid, "tp_echo") && PerkRuntime.MissilePrefab != null) {
+    Vec2 mDir = Vec2.NormalizedSafe(mb.velocity);
+    Fix mSpd = Vec2.Magnitude(mb.velocity);
+    if (mDir != Vec2.zero) {
+     WeaponPerks_Mobility.EchoProjectileFromTeleports(pid, mDir, delegate(Vec2 sp, Vec2 sd) {
+      var mc = FixTransform.InstantiateFixed(PerkRuntime.MissilePrefab, sp);
+      mc.velocity = sd * mSpd;
+      mc.up = sd;
+      var it = mc.GetComponent<Item>();
+      if (it != null) it.OwnerId = pid;
+     });
+    }
    }
 
    // Remote Pilot Unique: exit player immediately so character can walk/jump while steering missile with aim!
@@ -1153,16 +1284,60 @@ namespace BoplDraft {
    }
   }
 
+  static void LaunchAirstrike(int pid, Fix centerX, Fix scale, Fix speed) {
+   if (PerkRuntime.MissilePrefab == null) return;
+   Fix effScale = Fix.Max((Fix)0.3, scale);
+   Fix spacing = Fix.Max((Fix)2.8, (Fix)2.6 * effScale);
+   Fix spawnY = SceneBounds.Camera_YMax - (Fix)0.8;
+   int groupId = ++PerkRuntime.NextMissileSiblingGroup;
+   int safeUntil = Updater.SimulationTicks + 600;
+   double turnMul = PerkMath.TurnRateMultiplier(PerkRuntime.Val(pid, "missile_turn"));
+   Fix btTurn = (Fix)5.5 * PerkRuntime.FixFromDouble(turnMul);
+   for (int i = -2; i <= 2; i++) {
+    Vec2 pos = new Vec2(centerX + spacing * (Fix)i, spawnY);
+    var clone = FixTransform.InstantiateFixed(PerkRuntime.MissilePrefab, pos);
+    clone.up = Vec2.down;
+    clone.velocity = Vec2.down * speed;
+    clone.Scale = effScale;
+    var it = clone.GetComponent<Item>();
+    if (it != null) {
+     PerkRuntime.DuplicationDepth++;
+     try { it.OwnerId = pid; } finally { PerkRuntime.DuplicationDepth = Math.Max(0, PerkRuntime.DuplicationDepth - 1); }
+    }
+    var cm = clone.GetComponent<Missile>();
+    if (cm != null) {
+     int cmid = cm.GetInstanceID();
+     AirstrikeChildIds.Add(cmid);
+     PerkRuntime.MissileHasSplit.Add(cmid);
+     PerkRuntime.MissileSiblingGroup[cmid] = groupId;
+     PerkRuntime.MissileSiblingSafeUntilTick[cmid] = safeUntil;
+     RegisterActiveMissile(pid, cm, clone, btTurn);
+    }
+   }
+  }
+
   public static void MissileUpdatePostfix(Missile __instance, Fix __0) {
    if (!Plugin.Active || __instance == null || __instance.IsDestroyed) return;
    int mid = __instance.GetInstanceID();
-   if (!PerkRuntime.MissilePhaseActive.Contains(mid)) return;
-   // Keep Ghost Missile collider in trigger mode so DetPhysics lets it pass straight through terrain!
-   SetMissileTriggerMode(__instance, true);
    var item = __instance.GetComponent<Item>();
    int pid = item != null ? item.OwnerId : 0;
    var body = MissileBodyF != null ? MissileBodyF.GetValue(__instance) as BoplBody : __instance.GetComponent<BoplBody>();
    var ft = MissileFixTransF != null ? MissileFixTransF.GetValue(__instance) as FixTransform : __instance.GetComponent<FixTransform>();
+
+   // Airstrike Unique: reaching the top edge of the screen sends down 5 parallel rockets from that X position!
+   if (pid > 0 && !AirstrikeChildIds.Contains(mid) && PerkRuntime.Has(pid, "missile_airstrike") && body != null && !body.IsDestroyed && !body.IsBeingHeld()) {
+    Vec2 mPos = ft != null ? ft.position : body.position;
+    if (mPos.y >= SceneBounds.Camera_YMax - (Fix)0.4 && body.velocity.y > Fix.Zero) {
+     Fix spd = Fix.Max(__instance.minimumForwardsSpeed, Vec2.Magnitude(body.velocity));
+     LaunchAirstrike(pid, mPos.x, body.Scale, spd);
+     Updater.DestroyFix(__instance.gameObject);
+     return;
+    }
+   }
+
+   if (!PerkRuntime.MissilePhaseActive.Contains(mid)) return;
+   // Keep Ghost Missile collider in trigger mode so DetPhysics lets it pass straight through terrain!
+   SetMissileTriggerMode(__instance, true);
    // DetPhysics skips SyncGameObject for IsTrigger() bodies, so integrate position smoothly here!
    if (body != null && !body.IsDestroyed && !GameTime.IsTimeStopped() && !body.IsBeingHeld()) {
     Fix dt = GameTime.FixedDeltaTime(pid > 0 ? pid : Constants.ENVIRONMENTAL_PLAYER_ID, __0);
@@ -1370,6 +1545,12 @@ namespace BoplDraft {
    if (b == null || b.IsDestroyed || b.hitbox == null) return;
    int bid = b.GetInstanceID();
    if (!PerkRuntime.BoulderHeavyApplied.Add(bid)) return;
+   // Pebble Toss Unique: boulders are always the smallest size possible (0.3)!
+   if (PerkRuntime.Has(pid, "throw_pebble")) {
+    b.hitbox.Scale = (Fix)0.3;
+    b.hitbox.UpdatePhysicsPositions();
+    return;
+   }
    int heavyStages = (int)Math.Round(PerkRuntime.Val(pid, "throw_heavy"));
    if (heavyStages > 0) {
     b.hitbox.Scale = Fix.Clamp(b.hitbox.Scale + PerkRuntime.GrowthStageDelta(heavyStages), (Fix)0.3, (Fix)3L);
@@ -1581,6 +1762,72 @@ namespace BoplDraft {
    // Once boulder leaves the source platform cleanly, it CAN explode on it if it later returns!
    if (srcPlatId != 0 && !stillTouchingSource && ticksSinceThrow >= 6) {
     PerkRuntime.BoulderSourcePlatform.Remove(bid);
+   }
+  }
+
+  // ==================== PER-TICK PROJECTILE PERKS (LARPA + BOW BARRAGE) ====================
+  public static void TickProjectilePerks(Fix dt) {
+   if (GameTime.IsTimeStopped()) return;
+
+   // 1. Larpa Rare (Grenade): drop stationary gravity-affected grenade copy on interval (copies don't inherit)
+   for (int i = LarpaGrenades.Count - 1; i >= 0; i--) {
+    var lg = LarpaGrenades[i];
+    if (lg.Body == null || lg.Body.IsDestroyed || !lg.Body.gameObject.activeInHierarchy) {
+     LarpaGrenades.RemoveAt(i);
+     continue;
+    }
+    lg.Timer -= dt;
+    if (lg.Timer <= Fix.Zero) {
+     lg.Timer += lg.Interval;
+     var prefab = lg.Prefab ?? PerkRuntime.GrenadePrefab;
+     if (prefab != null) {
+      var copy = SpawnExtraThrownItem(prefab, lg.Body.position, Vec2.zero, lg.OwnerId, true, false);
+      if (copy != null) {
+       copy.velocity = Vec2.zero;
+       copy.StartVelocity = Vec2.zero;
+       copy.gravityScale = lg.Body.gravityScale;
+       LarpaCopyIds.Add(copy.GetInstanceID());
+      }
+     }
+    }
+   }
+
+   // 2. Barrage Rare (Bow): staggered follow-up arrow volleys (stacks with Multi-Shot + Void/Portal Echo!)
+   var ph = PlayerHandler.Get();
+   for (int i = PendingBowBarrages.Count - 1; i >= 0; i--) {
+    var b = PendingBowBarrages[i];
+    b.Delay -= GameTime.FixedDeltaTime(b.OwnerId, dt);
+    if (b.Delay > Fix.Zero) continue;
+    PendingBowBarrages.RemoveAt(i);
+    var p = ph != null ? ph.GetPlayer(b.OwnerId) : null;
+    if (p == null || !p.IsAlive || b.Prefab == null) continue;
+    Vec2 origin = p.Position;
+    Vec2[] dirs = PerkRuntime.BuildFanDirections(b.Dir, b.ExtraFan, 10.0);
+    for (int j = 0; j < dirs.Length; j++) {
+     var a = FixTransform.InstantiateFixed(b.Prefab, origin + dirs[j] * (Fix)0.8);
+     a.velocity = dirs[j] * b.Speed;
+     a.up = dirs[j];
+     var proj = a.GetComponent<Projectile>();
+     if (proj != null) { proj.SetPlayerId(b.OwnerId); proj.DelayedEnableHurtOwner((Fix)0.3); }
+     ConfigureArrow(a, b.OwnerId);
+    }
+    if (!PerkRuntime.SuppressBlackHoleEcho && PerkRuntime.Has(b.OwnerId, "bh_echo")) {
+     WeaponPerks_ArenaAndSpells.EchoProjectileFromBlackHoles(b.OwnerId, b.Dir, b.Speed, b.Prefab, false, true);
+    }
+    if (!PerkRuntime.SuppressTeleportEcho && PerkRuntime.Has(b.OwnerId, "tp_echo")) {
+     BoplBody tpPrefab = b.Prefab;
+     Fix tpSpeed = b.Speed;
+     int tpOwner = b.OwnerId;
+     WeaponPerks_Mobility.EchoProjectileFromTeleports(tpOwner, b.Dir, delegate(Vec2 sp, Vec2 sd) {
+      var a = FixTransform.InstantiateFixed(tpPrefab, sp);
+      a.velocity = sd * tpSpeed;
+      a.up = sd;
+      var proj = a.GetComponent<Projectile>();
+      if (proj != null) { proj.SetPlayerId(tpOwner); proj.DelayedEnableHurtOwner((Fix)0.3); }
+      ConfigureArrow(a, tpOwner);
+     });
+    }
+    try { AudioManager.Get().Play("arrowShoot"); } catch { }
    }
   }
  }

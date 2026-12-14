@@ -241,6 +241,14 @@ namespace BoplDraft {
    // Stop offering Long Dash once Mach Speed (infinite dash length) is owned
    if (String.Equals(p.Id, "dash_length", StringComparison.OrdinalIgnoreCase) && Level("dash_infinite") > 0) return false;
 
+   // Precision Drive maxes out Push acceleration, turning, and rotation control -> stop offering those 3 Commons!
+   if (Level("push_precision") > 0 &&
+       (String.Equals(p.Id, "push_accel", StringComparison.OrdinalIgnoreCase) ||
+        String.Equals(p.Id, "push_turn", StringComparison.OrdinalIgnoreCase) ||
+        String.Equals(p.Id, "push_no_rot", StringComparison.OrdinalIgnoreCase))) {
+    return false;
+   }
+
    // Stop offering weapon size perks once max scale limit (3.0, i.e. +5 growth stages from base 1.0) is reached!
    if (p.Rarity == Rarity.Common && p.Unit == "stage" && p.Values[0] > 0.0) {
     double curStages = curLvl * p.Values[0];
