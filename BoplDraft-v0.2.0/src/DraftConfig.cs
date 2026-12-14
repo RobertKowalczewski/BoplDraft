@@ -628,6 +628,7 @@ namespace BoplDraft {
     sb.Append("|Deaths:").Append(b.Deaths);
     sb.Append("|Stats:").Append(b.PerksPicked).Append(',').Append(b.RerollsUsed).Append(',').Append(b.SkipsUsed).Append(',').Append(b.WeaponsPicked);
     sb.Append("|Weapons:").Append(weps);
+    if (b.SteamId != 0UL) sb.Append("|Steam:").Append(b.SteamId.ToString(Inv));
     sb.Append("|Perks:").Append(perks);
     var cursePairs = new List<string>();
     foreach (var ck in b.CurseRounds.OrderBy(x => x.Key, StringComparer.Ordinal)) {
@@ -685,6 +686,7 @@ namespace BoplDraft {
        string sk = segs[i].Substring(0, col).Trim().ToLowerInvariant();
        string sv = segs[i].Substring(col + 1).Trim();
        if (sk == "team" && int.TryParse(sv, out iv)) bs.Team = Math.Max(0, iv);
+       else if (sk == "steam") { ulong ulv; if (ulong.TryParse(sv, NumberStyles.Integer, Inv, out ulv)) bs.SteamId = ulv; }
        else if (sk == "rerolls" && int.TryParse(sv, out iv)) bs.Credits = Math.Max(0, iv);
        else if (sk == "losses" && int.TryParse(sv, out iv)) bs.Losses = Math.Max(0, iv);
        else if (sk == "kills" && int.TryParse(sv, out iv)) bs.Kills = Math.Max(0, iv);

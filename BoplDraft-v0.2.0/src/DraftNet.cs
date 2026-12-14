@@ -445,13 +445,17 @@ namespace BoplDraft {
      if (Plugin.SandboxMode) {
       foreach (var p in players.OrderBy(x => x.Id)) {
        var b = Plugin.Match.Add(p.Id, p.Team);
+       b.SteamId = p.steamId.Value;
        Plugin.SeedSandboxWeaponsFromPlayer(b, p);
       }
       Plugin.ApplyLoadoutsInternal();
       Plugin.State = DraftPhase.Ready;
       Plugin.RoundMessage = "Online Sandbox — Press F9 to customize build, then Ready Up!";
      } else {
-      foreach (var p in players.OrderBy(x => x.Id)) Plugin.Match.Add(p.Id, p.Team);
+      foreach (var p in players.OrderBy(x => x.Id)) {
+       var b = Plugin.Match.Add(p.Id, p.Team);
+       b.SteamId = p.steamId.Value;
+      }
       if (Plugin.PendingSaveLoad) {
        Plugin.PendingSaveLoad = false;
        var saved = MatchSaveManager.LoadLatestSave();
@@ -553,6 +557,7 @@ namespace BoplDraft {
     return;
    }
    if (Plugin.Online && !IsHost) return;
+   Plugin.SyncBuildSteamIdsFromUnityPlayers();
    if (!Plugin.Match.ApplySaveData(save)) {
     Plugin.Diagnostic("HostApplyLoadedSave: ApplySaveData returned false");
     return;

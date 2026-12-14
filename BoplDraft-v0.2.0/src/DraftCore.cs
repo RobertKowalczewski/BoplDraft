@@ -54,6 +54,7 @@ namespace BoplDraft {
   public const int BaseMaxWeapons = 3;
   public int Id;
   public int Team;
+  public ulong SteamId;
   public int Credits;
   public int Losses;
   // End-of-match recap stats
@@ -229,6 +230,14 @@ namespace BoplDraft {
    if (curLvl >= p.EffectiveMaxTier()) return false;
    if (HasExclusiveConflict(p)) return false;
 
+   // Cursed perks that target a specific weapon cannot be offered when the player owns 0 weapons
+   if (p.IsNegative && Weapons.Count == 0 &&
+       (p.CurseReward == CurseRewardKind.AllChoicesChosenWeaponPrioritized ||
+        p.CurseReward == CurseRewardKind.GuaranteedWeaponRareNoWeapons ||
+        p.CurseReward == CurseRewardKind.GuaranteedWeaponRareNext)) {
+    return false;
+   }
+
    // Stop offering Long Dash once Mach Speed (infinite dash length) is owned
    if (String.Equals(p.Id, "dash_length", StringComparison.OrdinalIgnoreCase) && Level("dash_infinite") > 0) return false;
 
@@ -368,41 +377,70 @@ namespace BoplDraft {
    }
   }
 
-  string PickRandomGuaranteedTarget(Build b, bool includeGeneral) {
+  string PickRandomGuaranteedTarget(Build b) {
    var candidates = new List<string>();
    for (int i = 0; i < b.Weapons.Count; i++) {
     string w = b.Weapons[i];
     if (HasEligibleRareOrUniqueForTarget(b, w)) candidates.Add(w);
    }
-   if (includeGeneral && HasEligibleRareOrUniqueForTarget(b, "General")) candidates.Add("General");
    if (candidates.Count == 0) {
     if (b.Weapons.Count > 0) return b.Weapons[rng.Next(b.Weapons.Count)];
-    return "General";
+    return "";
    }
    return candidates[rng.Next(candidates.Count)];
   }
 
   bool HasEligibleRareOrUniqueForTarget(Build b, string target) {
-   bool wantGen = String.Equals(target, "General", StringComparison.OrdinalIgnoreCase);
+   if (String.IsNullOrEmpty(target)) return false;
    for (int i = 0; i < Perks.Count; i++) {
     var p = Perks[i];
     if (p.Rarity != Rarity.Rare && p.Rarity != Rarity.Unique) continue;
-    if (wantGen ? (p.Weapon != null) : !String.Equals(p.Weapon, target, StringComparison.OrdinalIgnoreCase)) continue;
+    if (!String.Equals(p.Weapon, target, StringComparison.OrdinalIgnoreCase)) continue;
     if (b.Eligible(p)) return true;
    }
    return false;
+  }
+
+  bool PickWeaponPerkByRarity(List<Card> result, Build b, string weapon, Rarity rarity, HashSet<string> excluded, HashSet<string> usedExclGroups) {
+   if (String.IsNullOrEmpty(weapon)) return false;
+   var pool = new List<PerkDef>();
+   for (int i = 0; i < Perks.Count; i++) {
+    var p = Perks[i];
+    if (p.Rarity != rarity) continue;
+    if (!String.Equals(p.Weapon, weapon, StringComparison.OrdinalIgnoreCase)) continue;
+    if (!b.Eligible(p)) continue;
+    if (excluded.Contains("Perk:" + p.Id)) continue;
+    if (!String.IsNullOrEmpty(p.ExclusiveGroup) && usedExclGroups.Contains(p.ExclusiveGroup)) continue;
+    bool dup = false;
+    for (int j = 0; j < result.Count; j++) {
+     if (result[j].Kind == Kind.Perk && String.Equals(result[j].Id, p.Id, StringComparison.OrdinalIgnoreCase)) { dup = true; break; }
+    }
+    if (!dup) pool.Add(p);
+   }
+   if (pool.Count == 0) return false;
+   var pick = pool[rng.Next(pool.Count)];
+   if (!String.IsNullOrEmpty(pick.ExclusiveGroup)) usedExclGroups.Add(pick.ExclusiveGroup);
+   result.Add(new Card(Kind.Perk, pick.Id));
+   return true;
+  }
+
+  // Echolocation reward: pick for chosen weapon strictly prioritizing Unique -> Rare -> Common!
+  bool PickPrioritizedWeaponPerk(List<Card> result, Build b, string weapon, HashSet<string> excluded, HashSet<string> usedExclGroups) {
+   return PickWeaponPerkByRarity(result, b, weapon, Rarity.Unique, excluded, usedExclGroups) ||
+          PickWeaponPerkByRarity(result, b, weapon, Rarity.Rare, excluded, usedExclGroups) ||
+          PickWeaponPerkByRarity(result, b, weapon, Rarity.Common, excluded, usedExclGroups);
   }
 
   bool PickTargetedRareOrUnique(List<Card> result, Build b, string target, HashSet<string> excluded, HashSet<string> usedExclGroups) {
    if (String.IsNullOrEmpty(target)) {
     return PickWeightedSlot(result, b, excluded, usedExclGroups, 0.0, 1.0, 1.0, 0.0);
    }
-   bool wantGen = String.Equals(target, "General", StringComparison.OrdinalIgnoreCase);
+   // Weapon-targeted curses MUST ONLY give perks for that specific weapon (never General perks!)
    var pool = new List<PerkDef>();
    for (int i = 0; i < Perks.Count; i++) {
     var p = Perks[i];
     if (p.Rarity != Rarity.Rare && p.Rarity != Rarity.Unique) continue;
-    if (wantGen ? (p.Weapon != null) : !String.Equals(p.Weapon, target, StringComparison.OrdinalIgnoreCase)) continue;
+    if (!String.Equals(p.Weapon, target, StringComparison.OrdinalIgnoreCase)) continue;
     if (!b.Eligible(p)) continue;
     if (excluded.Contains("Perk:" + p.Id)) continue;
     if (!String.IsNullOrEmpty(p.ExclusiveGroup) && usedExclGroups.Contains(p.ExclusiveGroup)) continue;
@@ -446,13 +484,39 @@ namespace BoplDraft {
    double wWeapon = (b.MaxWeaponSlots <= 0 || b.SuppressWeaponsInDraft()) ? 0.0 : (hasThreeOrFull ? s.Weight3W_Weapon : s.WeightLt3W_Weapon);
 
    int startSlot = 0;
-   // Fulfill any pending one-time guaranteed Rare/Unique targets (from Echolocation, Pogo Bopl, Toxic Wake, Simon Says, Bite-Sized)!
+   // Check for Echolocation's all-choices chosen weapon reward ("ALL:<Weapon>") first!
+   string allChoicesWeapon = null;
+   for (int gi = 0; gi < b.PendingGuaranteedTargets.Count; gi++) {
+    string t = b.PendingGuaranteedTargets[gi];
+    if (!String.IsNullOrEmpty(t) && t.StartsWith("ALL:", StringComparison.OrdinalIgnoreCase)) {
+     allChoicesWeapon = t.Substring(4);
+     break;
+    }
+   }
+   if (!String.IsNullOrEmpty(allChoicesWeapon)) {
+    while (startSlot < targetCount) {
+     bool ok = PickPrioritizedWeaponPerk(result, b, allChoicesWeapon, excluded, usedExclGroups) ||
+               PickPrioritizedWeaponPerk(result, b, allChoicesWeapon, any, usedExclGroups);
+     if (!ok) break;
+     startSlot++;
+    }
+   }
+
+   // Fulfill any pending one-time guaranteed Rare/Unique targets (from Pogo Bopl, Toxic Wake, Simon Says, Bite-Sized)!
    for (int gi = 0; gi < b.PendingGuaranteedTargets.Count && startSlot < targetCount; gi++) {
     string target = b.PendingGuaranteedTargets[gi];
-    bool ok = PickTargetedRareOrUnique(result, b, target, excluded, usedExclGroups) ||
-              PickTargetedRareOrUnique(result, b, target, any, usedExclGroups) ||
-              PickWeightedSlot(result, b, excluded, usedExclGroups, 0.0, wRare > 0 ? wRare : 1.0, wUnique > 0 ? wUnique : 1.0, 0.0) ||
-              PickWeightedSlot(result, b, any, usedExclGroups, 0.0, wRare > 0 ? wRare : 1.0, wUnique > 0 ? wUnique : 1.0, 0.0);
+    if (!String.IsNullOrEmpty(target) && target.StartsWith("ALL:", StringComparison.OrdinalIgnoreCase)) continue;
+    bool ok;
+    if (!String.IsNullOrEmpty(target)) {
+     // Weapon-targeted guarantee: ONLY pick Rare/Unique for that exact weapon (fallback to Common for that weapon, NEVER General!)
+     ok = PickTargetedRareOrUnique(result, b, target, excluded, usedExclGroups) ||
+          PickTargetedRareOrUnique(result, b, target, any, usedExclGroups) ||
+          PickWeaponPerkByRarity(result, b, target, Rarity.Common, excluded, usedExclGroups) ||
+          PickWeaponPerkByRarity(result, b, target, Rarity.Common, any, usedExclGroups);
+    } else {
+     ok = PickWeightedSlot(result, b, excluded, usedExclGroups, 0.0, wRare > 0 ? wRare : 1.0, wUnique > 0 ? wUnique : 1.0, 0.0) ||
+          PickWeightedSlot(result, b, any, usedExclGroups, 0.0, wRare > 0 ? wRare : 1.0, wUnique > 0 ? wUnique : 1.0, 0.0);
+    }
     if (ok) startSlot++;
    }
 
@@ -481,10 +545,9 @@ namespace BoplDraft {
     if (cursePool.Count > 0) {
      var pickedCurse = cursePool[rng.Next(cursePool.Count)];
      string targetTag = "";
-     if (pickedCurse.CurseReward == CurseRewardKind.GuaranteedRandomOrGenRareNoWeapons) {
-      targetTag = PickRandomGuaranteedTarget(b, true);
-     } else if (pickedCurse.CurseReward == CurseRewardKind.GuaranteedWeaponRareNext) {
-      targetTag = PickRandomGuaranteedTarget(b, false);
+     if (pickedCurse.CurseReward == CurseRewardKind.GuaranteedWeaponRareNoWeapons ||
+         pickedCurse.CurseReward == CurseRewardKind.GuaranteedWeaponRareNext) {
+      targetTag = PickRandomGuaranteedTarget(b);
      }
      result.Add(new Card(Kind.Perk, pickedCurse.Id, targetTag));
     }
@@ -691,19 +754,16 @@ namespace BoplDraft {
       b.CurseRounds[p.Id] = baseDur + b.CurseDurationBonus();
       if (p.CurseReward == CurseRewardKind.GuaranteedRareNext) {
        b.PendingGuaranteedTargets.Add("");
-      } else if (p.CurseReward == CurseRewardKind.GuaranteedChosenWeaponRareNext) {
-       string chosenTarget;
+      } else if (p.CurseReward == CurseRewardKind.AllChoicesChosenWeaponPrioritized) {
+       string chosenTarget = "";
        if (replace >= 0 && replace < b.Weapons.Count) chosenTarget = b.Weapons[replace];
-       else if (replace == b.Weapons.Count) chosenTarget = "General";
        else if (!String.IsNullOrEmpty(c.RewardTarget)) chosenTarget = c.RewardTarget;
-       else chosenTarget = b.Weapons.Count > 0 ? b.Weapons[0] : "General";
-       b.PendingGuaranteedTargets.Add(chosenTarget);
-      } else if (p.CurseReward == CurseRewardKind.GuaranteedRandomOrGenRareNoWeapons) {
-       string t = !String.IsNullOrEmpty(c.RewardTarget) ? c.RewardTarget : PickRandomGuaranteedTarget(b, true);
-       b.PendingGuaranteedTargets.Add(t);
-      } else if (p.CurseReward == CurseRewardKind.GuaranteedWeaponRareNext) {
-       string t = !String.IsNullOrEmpty(c.RewardTarget) ? c.RewardTarget : PickRandomGuaranteedTarget(b, false);
-       b.PendingGuaranteedTargets.Add(t);
+       else if (b.Weapons.Count > 0) chosenTarget = b.Weapons[0];
+       if (!String.IsNullOrEmpty(chosenTarget)) b.PendingGuaranteedTargets.Add("ALL:" + chosenTarget);
+      } else if (p.CurseReward == CurseRewardKind.GuaranteedWeaponRareNoWeapons ||
+                 p.CurseReward == CurseRewardKind.GuaranteedWeaponRareNext) {
+       string t = !String.IsNullOrEmpty(c.RewardTarget) ? c.RewardTarget : PickRandomGuaranteedTarget(b);
+       if (!String.IsNullOrEmpty(t)) b.PendingGuaranteedTargets.Add(t);
       }
      }
     }
@@ -782,12 +842,33 @@ namespace BoplDraft {
    LongestRoundSeconds = save.LongestRoundSeconds;
    TotalMatchSeconds = save.TotalMatchSeconds;
 
-   // Map saved builds onto current builds: exact ID match first, then fallback by sorted order
+   // Map saved builds onto current builds:
+   // 1. Exact SteamId match first (online multiplayer players keep their exact build even if lobby slot / player ID changes!)
+   // 2. Exact player Id match next (local / offline fallback)
+   // 3. Sorted order fallback for any remaining builds
    var remainingTargets = Builds.Keys.OrderBy(x => x).ToList();
    var remainingSaved = new List<BuildSnapshot>();
    var paired = new List<KeyValuePair<Build, BuildSnapshot>>();
+   var unmatchedAfterSteam = new List<BuildSnapshot>();
 
    foreach (var bs in save.Builds.OrderBy(x => x.Id)) {
+    Build steamMatch = null;
+    if (bs.SteamId != 0UL) {
+     for (int ti = 0; ti < remainingTargets.Count; ti++) {
+      var cand = Builds[remainingTargets[ti]];
+      if (cand.SteamId == bs.SteamId) { steamMatch = cand; break; }
+     }
+    }
+    if (steamMatch != null) {
+     paired.Add(new KeyValuePair<Build, BuildSnapshot>(steamMatch, bs));
+     remainingTargets.Remove(steamMatch.Id);
+    } else {
+     unmatchedAfterSteam.Add(bs);
+    }
+   }
+
+   for (int i = 0; i < unmatchedAfterSteam.Count; i++) {
+    var bs = unmatchedAfterSteam[i];
     Build exact;
     if (Builds.TryGetValue(bs.Id, out exact) && remainingTargets.Contains(bs.Id)) {
      paired.Add(new KeyValuePair<Build, BuildSnapshot>(exact, bs));
@@ -931,6 +1012,7 @@ namespace BoplDraft {
 
  public sealed class BuildSnapshot {
   public int Id, Team, Credits, Losses;
+  public ulong SteamId;
   public int Kills, Deaths, PerksPicked, RerollsUsed, SkipsUsed, WeaponsPicked;
   public List<string> Weapons = new List<string>();
   public Dictionary<string, int> Levels = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
@@ -945,6 +1027,7 @@ namespace BoplDraft {
    if (b == null) return bs;
    bs.Id = b.Id;
    bs.Team = b.Team;
+   bs.SteamId = b.SteamId;
    bs.Credits = b.Credits;
    bs.Losses = b.Losses;
    bs.Kills = b.Kills;
@@ -970,7 +1053,7 @@ namespace BoplDraft {
 
   public BuildSnapshot Clone() {
    var c = new BuildSnapshot {
-    Id = Id, Team = Team, Credits = Credits, Losses = Losses,
+    Id = Id, Team = Team, SteamId = SteamId, Credits = Credits, Losses = Losses,
     Kills = Kills, Deaths = Deaths, PerksPicked = PerksPicked,
     RerollsUsed = RerollsUsed, SkipsUsed = SkipsUsed, WeaponsPicked = WeaponsPicked,
     SoulDebtUsedFallback = SoulDebtUsedFallback

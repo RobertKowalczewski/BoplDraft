@@ -7,6 +7,17 @@ using UnityEngine;
 using UObj = UnityEngine.Object;
 
 namespace BoplDraft {
+ internal sealed class RollTransferState {
+  public bool DeferredPending;
+  public Vec2 DeferredAimDir;
+  public Fix DeferredCancelCooldown;
+  public bool InDashTransfer;
+  public StickyRoundedRectangle DashTargetPlat;
+  public Fix DashTargetLocalPos;
+  public bool DashMovingRight;
+  public Fix DashTimer;
+ }
+
  internal static class WeaponPerks_Mobility {
   // Reflection caches
   static readonly FieldInfo DashBodyF = AccessTools.Field(typeof(Dash), "body");
@@ -47,9 +58,13 @@ namespace BoplDraft {
 
   static readonly FieldInfo TpIndF = AccessTools.Field(typeof(Teleport), "teleportIndicator");
   static readonly FieldInfo TpFixTransF = AccessTools.Field(typeof(Teleport), "fixTrans");
+  static readonly FieldInfo TpCastPartF = AccessTools.Field(typeof(Teleport), "onCastParticlePrefab");
   static readonly FieldInfo TpiFixTransF = AccessTools.Field(typeof(TeleportIndicator), "fixTrans");
   static readonly FieldInfo TpiPlayerPosF = AccessTools.Field(typeof(TeleportIndicator), "playerTeleportPosition");
   static readonly FieldInfo TpiPlayerRadF = AccessTools.Field(typeof(TeleportIndicator), "playerTeleportRadius");
+  static readonly MethodInfo RollExitNoArgsM = AccessTools.Method(typeof(Roll), "ExitAbility", new Type[0]);
+  static readonly Dictionary<int, RollTransferState> RollTransfers = new Dictionary<int, RollTransferState>();
+  static readonly List<RaycastInformation> RollRayHits = new List<RaycastInformation>(12);
 
   static readonly FieldInfo HookInfoF = AccessTools.Field(typeof(HookshotInstant), "playerInfo");
   static readonly FieldInfo HookEndPlayerF = AccessTools.Field(typeof(RopeHook), "endPlayerId");
@@ -79,7 +94,7 @@ namespace BoplDraft {
    BaseDashLen.Clear(); BaseDashLeave.Clear(); BaseDashPause.Clear(); BaseRollCharge.Clear();
    BaseRockDur.Clear(); BaseRockBounce.Clear();
    BaseDrillStr.Clear(); BaseDrillRot.Clear(); BaseDrillRotAir.Clear();
-   BaseHookSpd.Clear(); BaseTpRad.Clear();
+   BaseHookSpd.Clear(); BaseTpRad.Clear(); RollTransfers.Clear();
   }
 
   public static void InstallPatches(Harmony h) {
@@ -123,8 +138,9 @@ namespace BoplDraft {
    h.Patch(AccessTools.Method(typeof(Player), "UpdatePlayer"), new HarmonyMethod(typeof(WeaponPerks_Mobility), "InvisUpdatePlayerPrefix"), null);
    h.Patch(AccessTools.Method(typeof(SlimeTrailHandler), "Update"), new HarmonyMethod(typeof(WeaponPerks_Mobility), "SlimeTrailPrefix"), null);
 
-   // Out-of-bounds wrap (Rock) & emergency recall (Teleport)
+   // Out-of-bounds wrap (Rock), Wandering Mines off-screen, & emergency recall (Teleport BEFORE death!)
    h.Patch(AccessTools.Method(typeof(DestroyIfOutsideSceneBounds), "UpdateSim"), new HarmonyMethod(typeof(WeaponPerks_Mobility), "OutOfBoundsPrefix"), null);
+   h.Patch(AccessTools.Method(typeof(KillZone), "OnCollide"), new HarmonyMethod(typeof(WeaponPerks_Mobility), "KillZoneRecallPrefix"), null);
   }
 
   public static void ApplyStatic(GameObject go, int pid, string wep) {
@@ -416,78 +432,270 @@ namespace BoplDraft {
    } catch (Exception e) { Plugin.Diagnostic("SonicShadow spawn failed: " + e.Message); }
   }
 
-  // Keep Sonic Shadow clones rolling smoothly even if the real player jumps out of their Roll!
-  public static void RollOldUpdatePrefix(Roll __instance) {
-   if (!Plugin.Active || __instance == null) return;
-   if (PerkRuntime.SonicShadowRolls.Contains(__instance.GetInstanceID()) && RollJumpUpF != null) {
-    RollJumpUpF.SetValue(__instance, false);
+  // ==================== MOMENTUM TRANSFER (REWORKED AIMED TRANSFER) & SONIC SHADOW ====================
+  static bool FindPlatformInAimDir(Vec2 origin, Vec2 aimDir, StickyRoundedRectangle currentPlat, Fix radius, Fix maxRange, out StickyRoundedRectangle hitPlat, out Vec2 hitPoint, out Fix hitLocalPos) {
+   hitPlat = null;
+   hitPoint = Vec2.zero;
+   hitLocalPos = Fix.Zero;
+   var dp = DetPhysics.Get();
+   if (dp == null || aimDir == Vec2.zero) return false;
+   int wallMask = 1 << LayerMask.NameToLayer("wall");
+   // Fan of 5 rays (0, +/-10 deg, +/-20 deg) so aiming is super responsive & controllable!
+   Fix[] angleOffsets = { Fix.Zero, (Fix)0.175, (Fix)(-0.175), (Fix)0.35, (Fix)(-0.35) };
+   Fix bestDist = maxRange + Fix.One;
+   Vec2 normAim = Vec2.NormalizedSafe(aimDir);
+   for (int r = 0; r < angleOffsets.Length; r++) {
+    Vec2 dir = angleOffsets[r] == Fix.Zero ? normAim : Vec2.ComplexMul(normAim, new Vec2(angleOffsets[r]));
+    RollRayHits.Clear();
+    dp.RaycastAll(origin, dir, maxRange, wallMask, RollRayHits, 8);
+    for (int h = 0; h < RollRayHits.Count; h++) {
+     var rh = RollRayHits[h];
+     if (rh.pp.fixTrans == null || rh.pp.fixTrans.IsDestroyed) continue;
+     if (rh.nearDist <= (Fix)0.35 || rh.nearDist >= bestDist) continue;
+     var srr = rh.pp.fixTrans.GetComponent<StickyRoundedRectangle>();
+     if (srr == null || srr.IsDestroyed || srr == currentPlat) continue;
+     bestDist = rh.nearDist;
+     hitPlat = srr;
+     hitLocalPos = srr.LocalPlayerPosFromPos(rh.nearPos, radius);
+     hitPoint = srr.PositionFromLocalPlayerPos(hitLocalPos, radius);
+    }
    }
+   return hitPlat != null;
+  }
+
+  static bool IsSafeRollPoint(Vec2 pt, int pid) {
+   if (pt.y < SceneBounds.WaterHeight + (Fix)1.8) return false;
+   if (pt.x < SceneBounds.BlastZone_XMin + (Fix)1.8 || pt.x > SceneBounds.BlastZone_XMax - (Fix)1.8) return false;
+   if (pt.y > SceneBounds.BlastZone_YMax - (Fix)1.8) return false;
+   // Avoid Spikes (unless safe own spikes)
+   var spikes = UObj.FindObjectsOfType<SpikeAttack>();
+   for (int i = 0; i < spikes.Length; i++) {
+    var sp = spikes[i];
+    if (sp == null || sp.IsDestroyed || !sp.gameObject.activeInHierarchy) continue;
+    int spOwner;
+    if (PerkRuntime.SpikeOwnerById.TryGetValue(sp.GetInstanceID(), out spOwner) && spOwner == pid && PerkRuntime.Has(pid, "spike_safe")) continue;
+    var ft = sp.GetComponent<FixTransform>();
+    if (ft != null && Vec2.SqrMagnitude(ft.position - pt) < (Fix)4.2) return false;
+   }
+   // Avoid active Tesla lightning / enemy coils
+   var coils = UObj.FindObjectsOfType<SimpleSparkNode>();
+   for (int i = 0; i < coils.Length; i++) {
+    var c = coils[i];
+    if (c == null || c.IsDestroyed || !c.gameObject.activeInHierarchy) continue;
+    var ft = c.GetComponent<FixTransform>();
+    if (ft != null && Vec2.SqrMagnitude(ft.position - pt) < (Fix)4.2) return false;
+   }
+   return true;
+  }
+
+  static void AttachRollOntoPlatform(Roll roll, PlayerPhysics phy, PlayerBody body, StickyRoundedRectangle targetPlat, Fix targetLocalPos, bool movingRight) {
+   Vec2 snapPos = targetPlat.PositionFromLocalPlayerPos(targetLocalPos, phy.radius);
+   body.position = snapPos;
+   body.selfImposedVelocity = Vec2.zero;
+   body.externalVelocity = Vec2.zero;
+   phy.AttachToGround(targetPlat, snapPos);
+   phy.AlignToGround();
+   RollMovingRightF.SetValue(roll, movingRight);
+   int dirSign = movingRight ? -1 : 1;
+   roll.transform.localScale = new Vector3(Mathf.Abs(roll.transform.localScale.y) * dirSign, roll.transform.localScale.y, roll.transform.localScale.z);
+   if (RollJumpUpF != null) RollJumpUpF.SetValue(roll, false);
+   try { AudioManager.Get().Play("slimeJump"); } catch { }
+  }
+
+  static void BeginDashTransfer(Roll roll, RollTransferState st, PlayerPhysics phy, PlayerBody body, StickyRoundedRectangle targetPlat, Fix targetLocalPos, bool movingRight) {
+   st.DeferredPending = false;
+   st.InDashTransfer = true;
+   st.DashTargetPlat = targetPlat;
+   st.DashTargetLocalPos = targetLocalPos;
+   st.DashMovingRight = movingRight;
+   st.DashTimer = (Fix)0.48;
+   if (phy.IsGrounded()) phy.UnGround(false, false);
+   body.selfImposedVelocity = Vec2.zero;
+   body.externalVelocity = Vec2.zero;
+   if (RollJumpUpF != null) RollJumpUpF.SetValue(roll, false);
+   try { AudioManager.Get().Play("dash"); } catch { }
+  }
+
+  // Keep Sonic Shadow clones rolling smoothly & handle Aimed Momentum Transfer!
+  public static bool RollOldUpdatePrefix(Roll __instance, Fix __0) {
+   if (!Plugin.Active || __instance == null) return true;
+   int rid = __instance.GetInstanceID();
+   if (PerkRuntime.SonicShadowRolls.Contains(rid) && RollJumpUpF != null) {
+    RollJumpUpF.SetValue(__instance, false);
+    return true;
+   }
+
+   var info = (PlayerInfo)RollInfoF.GetValue(__instance);
+   int pid = info.playerId;
+   if (!PerkRuntime.Has(pid, "roll_hop")) return true;
+
+   bool isCharging = RollIsChargingF != null && (bool)RollIsChargingF.GetValue(__instance);
+   if (isCharging) return true;
+
+   var phy = RollPhyF.GetValue(__instance) as PlayerPhysics;
+   var body = RollBodyF.GetValue(__instance) as PlayerBody;
+   var ph = PlayerHandler.Get();
+   var player = ph != null ? ph.GetPlayer(pid) : null;
+   if (phy == null || body == null || player == null) return true;
+
+   RollTransferState st;
+   if (!RollTransfers.TryGetValue(rid, out st)) {
+    st = new RollTransferState();
+    RollTransfers[rid] = st;
+   }
+
+   // Active Check 1 / Check 3 fast straight-line dash across gap to target platform!
+   if (st.InDashTransfer) {
+    st.DashTimer -= __0;
+    if (st.DashTargetPlat == null || st.DashTargetPlat.IsDestroyed || !st.DashTargetPlat.gameObject.activeInHierarchy || st.DashTimer <= Fix.Zero) {
+     st.InDashTransfer = false;
+     if (RollExitNoArgsM != null) RollExitNoArgsM.Invoke(__instance, null);
+     return false;
+    }
+    Vec2 targetPos = st.DashTargetPlat.PositionFromLocalPlayerPos(st.DashTargetLocalPos, phy.radius);
+    Vec2 delta = targetPos - body.position;
+    Fix dist = Vec2.Magnitude(delta);
+    Fix step = (Fix)48L * __0;
+    if (dist <= step + (Fix)0.45) {
+     st.InDashTransfer = false;
+     AttachRollOntoPlatform(__instance, phy, body, st.DashTargetPlat, st.DashTargetLocalPos, st.DashMovingRight);
+    } else {
+     Vec2 dir = delta / dist;
+     body.position = body.position + dir * step;
+     body.selfImposedVelocity = dir * (Fix)48L;
+     body.externalVelocity = Vec2.zero;
+    }
+    return false;
+   }
+
+   bool jumpUp = RollJumpUpF != null && (bool)RollJumpUpF.GetValue(__instance);
+   bool jumpDown = player.JumpButton_isDown();
+   bool movingRight = RollMovingRightF != null && (bool)RollMovingRightF.GetValue(__instance);
+   var ground = phy.getAttachedGround();
+   Fix maxRange = (Fix)22L;
+
+   // Tick Check 3 deferred roll transfer (keep rolling until reaching the first valid transfer point, never locking into water!)
+   if (st.DeferredPending) {
+    if (st.DeferredCancelCooldown > Fix.Zero) st.DeferredCancelCooldown -= __0;
+    if (ground == null || ground.IsDestroyed) {
+     st.DeferredPending = false;
+    } else {
+     // If player presses Jump again after brief grace, allow immediate normal cancel jump so they are NEVER locked into water!
+     if (st.DeferredCancelCooldown <= Fix.Zero && jumpUp && jumpDown) {
+      st.DeferredPending = false;
+      return true;
+     }
+     // Auto-abort deferred transfer if about to roll into water/OOB so player can freely cancel!
+     Fix circum = Fix.Max((Fix)2L, ground.Circumference());
+     Fix dirSign = movingRight ? Fix.One : -Fix.One;
+     Fix aheadLocal = (phy.LocalPlatformPos + dirSign * (Fix)1.8 / circum + Fix.One) % Fix.One;
+     Vec2 aheadPos = ground.PositionFromLocalPlayerPos(aheadLocal, phy.radius);
+     if (!IsSafeRollPoint(body.position, pid) || !IsSafeRollPoint(aheadPos, pid)) {
+      st.DeferredPending = false;
+      return true;
+     }
+     StickyRoundedRectangle hitPlat; Vec2 hitPt; Fix hitLocal;
+     if (FindPlatformInAimDir(body.position, st.DeferredAimDir, ground, phy.radius, maxRange, out hitPlat, out hitPt, out hitLocal)) {
+      BeginDashTransfer(__instance, st, phy, body, hitPlat, hitLocal, movingRight);
+      return false;
+     }
+     // Suppress vanilla jump while deferred roll is searching
+     if (RollJumpUpF != null && st.DeferredCancelCooldown > Fix.Zero) RollJumpUpF.SetValue(__instance, false);
+     return true;
+    }
+   }
+
+   // Fresh Jump press while rolling on a surface -> Aimed Momentum Transfer!
+   if (jumpUp && jumpDown && ground != null && !ground.IsDestroyed) {
+    Fix elapsed = (Fix)RollTimeRelF.GetValue(__instance);
+    if (__instance.dashTime - elapsed <= (Fix)0.08) return true;
+
+    Vec2 aimDir = Vec2.NormalizedSafe(player.AimVector());
+    if (aimDir == Vec2.zero) {
+     aimDir = ground.currentNormal(body.position);
+     if (aimDir == Vec2.zero) aimDir = Vec2.up;
+    }
+
+    // Check 1: Valid surface from current position in aimed direction -> fast straight-line dash!
+    StickyRoundedRectangle hitPlat; Vec2 hitPt; Fix hitLocal;
+    if (FindPlatformInAimDir(body.position, aimDir, ground, phy.radius, maxRange, out hitPlat, out hitPt, out hitLocal)) {
+     BeginDashTransfer(__instance, st, phy, body, hitPlat, hitLocal, movingRight);
+     return false;
+    }
+
+    // Check 2: Slightly forwards or slightly backwards along current roll trajectory -> instant teleport to closest valid target!
+    Fix circum = Fix.Max((Fix)2L, ground.Circumference());
+    Fix dirSign = movingRight ? Fix.One : -Fix.One;
+    Fix[] graceDists = { (Fix)1.1, (Fix)2.2, (Fix)3.3, (Fix)4.4 };
+    for (int g = 0; g < graceDists.Length; g++) {
+     Fix dNorm = graceDists[g] / circum;
+     // Forward offset
+     Fix fLocal = (phy.LocalPlatformPos + dirSign * dNorm + Fix.One) % Fix.One;
+     Vec2 fPos = ground.PositionFromLocalPlayerPos(fLocal, phy.radius);
+     StickyRoundedRectangle fPlat; Vec2 fPt; Fix fHitLocal;
+     bool fOk = FindPlatformInAimDir(fPos, aimDir, ground, phy.radius, maxRange, out fPlat, out fPt, out fHitLocal);
+
+     // Backward offset
+     Fix bLocal = (phy.LocalPlatformPos - dirSign * dNorm + Fix.One) % Fix.One;
+     Vec2 bPos = ground.PositionFromLocalPlayerPos(bLocal, phy.radius);
+     StickyRoundedRectangle bPlat; Vec2 bPt; Fix bHitLocal;
+     bool bOk = FindPlatformInAimDir(bPos, aimDir, ground, phy.radius, maxRange, out bPlat, out bPt, out bHitLocal);
+
+     if (fOk && bOk) {
+      // Both valid at same offset distance: pick whichever target is closer to where Jump was pressed!
+      if (Vec2.SqrMagnitude(bPt - body.position) < Vec2.SqrMagnitude(fPt - body.position)) {
+       AttachRollOntoPlatform(__instance, phy, body, bPlat, bHitLocal, movingRight);
+      } else {
+       AttachRollOntoPlatform(__instance, phy, body, fPlat, fHitLocal, movingRight);
+      }
+      return false;
+     }
+     if (fOk) {
+      AttachRollOntoPlatform(__instance, phy, body, fPlat, fHitLocal, movingRight);
+      return false;
+     }
+     if (bOk) {
+      AttachRollOntoPlatform(__instance, phy, body, bPlat, bHitLocal, movingRight);
+      return false;
+     }
+    }
+
+    // Check 3: Scan further forward along the platform (up to a full lap) avoiding OOB/water/Spikes/Tesla Coils!
+    Fix scanStep = (Fix)1.5;
+    int maxSteps = Math.Min(40, (int)Math.Ceiling((double)(circum / scanStep)));
+    bool futureSpotFound = false;
+    for (int s = 3; s <= maxSteps; s++) {
+     Fix sLocal = (phy.LocalPlatformPos + dirSign * (scanStep * (Fix)s) / circum + Fix.One) % Fix.One;
+     Vec2 sPos = ground.PositionFromLocalPlayerPos(sLocal, phy.radius);
+     if (!IsSafeRollPoint(sPos, pid)) break; // Stop before rolling into water/OOB/Spike/Tesla!
+     StickyRoundedRectangle sPlat; Vec2 sPt; Fix sHitLocal;
+     if (FindPlatformInAimDir(sPos, aimDir, ground, phy.radius, maxRange, out sPlat, out sPt, out sHitLocal)) {
+      futureSpotFound = true;
+      break;
+     }
+    }
+    if (futureSpotFound) {
+     st.DeferredPending = true;
+     st.DeferredAimDir = aimDir;
+     st.DeferredCancelCooldown = (Fix)0.16;
+     if (RollJumpUpF != null) RollJumpUpF.SetValue(__instance, false);
+     return false;
+    }
+
+    // Check 4: No valid target anywhere -> fall through to vanilla normal jump with preserved momentum!
+   }
+   return true;
   }
 
   public static void RollExitPrefix(Roll __instance, AbilityExitInfo __0) {
    if (!Plugin.Active || __instance == null) return;
+   RollTransfers.Remove(__instance.GetInstanceID());
    var col = RollColF.GetValue(__instance) as PlayerCollision;
    PerkRuntime.SetCustomInvulnerable(col, InvulnBits.Roll, false);
-   var info = (PlayerInfo)RollInfoF.GetValue(__instance);
-   int pid = info.playerId;
-   var sc = info.slimeController;
-   if (sc == null || __0.isDead) return;
-   if (PerkRuntime.Has(pid, "roll_hop") && !__0.isGrounded) {
-    bool wasCharging = RollIsChargingF != null && (bool)RollIsChargingF.GetValue(__instance);
-    if (!wasCharging) {
-     Fix elapsed = (Fix)RollTimeRelF.GetValue(__instance);
-     Fix rem = __instance.dashTime - elapsed;
-     if (rem > (Fix)0.12) {
-      var phy = RollPhyF.GetValue(__instance) as PlayerPhysics;
-      var g = phy != null ? phy.getAttachedGround() : null;
-      int sid = sc.GetInstanceID();
-      PerkRuntime.RollHopRemaining[sid] = rem;
-      PerkRuntime.RollHopSourcePlatform[sid] = g != null ? g.GetInstanceID() : -1;
-      PerkRuntime.RollHopMovingRight[sid] = (bool)RollMovingRightF.GetValue(__instance);
-     }
-    }
-   }
   }
 
   public static void TryTriggerRollHopOnLand(SlimeController sc, StickyRoundedRectangle newGround) {
-   if (sc == null || newGround == null) return;
-   int sid = sc.GetInstanceID();
-   Fix rem;
-   if (!PerkRuntime.RollHopRemaining.TryGetValue(sid, out rem) || rem <= Fix.Zero) return;
-   int srcId;
-   PerkRuntime.RollHopSourcePlatform.TryGetValue(sid, out srcId);
-   bool movingRight = true;
-   PerkRuntime.RollHopMovingRight.TryGetValue(sid, out movingRight);
-   PerkRuntime.RollHopRemaining.Remove(sid);
-   PerkRuntime.RollHopSourcePlatform.Remove(sid);
-   PerkRuntime.RollHopMovingRight.Remove(sid);
-   if (newGround.GetInstanceID() == srcId) return;
-   // Find Roll ability on this slime, enter it, and immediately invoke ReleaseDash() so it rolls at full speed with zero charge anim!
-   if (sc.abilities == null) return;
-   for (int i = 0; i < sc.abilities.Count; i++) {
-    var ab = sc.abilities[i];
-    if (ab == null || ab.IsDestroyed) continue;
-    var roll = ab.GetComponent<Roll>();
-    if (roll != null) {
-     var timers = PerkRuntime.SlimeTimersField != null ? PerkRuntime.SlimeTimersField.GetValue(sc) as Fix[] : null;
-     if (timers != null && i < timers.Length) timers[i] = (Fix)100000L;
-     var enterM = AccessTools.Method(typeof(SlimeController), "EnterAbility");
-     if (enterM != null) {
-      try {
-       enterM.Invoke(sc, new object[] { i, false });
-       RollMovingRightF.SetValue(roll, movingRight);
-       int dirSign = movingRight ? -1 : 1;
-       roll.transform.localScale = new Vector3(Mathf.Abs(roll.transform.localScale.y) * dirSign, roll.transform.localScale.y, roll.transform.localScale.z);
-       RollHasChargedF.SetValue(roll, true);
-       if (RollReleaseDashM != null) RollReleaseDashM.Invoke(roll, null);
-       else RollIsChargingF.SetValue(roll, false);
-       Fix used = Fix.Max(Fix.Zero, roll.dashTime - rem);
-       RollTimeRelF.SetValue(roll, used);
-      } catch { }
-     }
-     break;
-    }
-   }
+   // Momentum Transfer is now directly controlled via aimed Jump inside RollOldUpdatePrefix!
   }
 
   // ==================== ROCK ====================
@@ -1243,6 +1451,28 @@ namespace BoplDraft {
     }
    }
 
+   // 0.5. Wandering Mines Unique: allow wandering mines to travel freely off-screen without being destroyed!
+   var wanderMine = __instance.GetComponent<Mine>();
+   if (wanderMine != null && !wanderMine.IsDestroyed) {
+    var mItem = wanderMine.GetComponent<Item>();
+    if (mItem != null && mItem.OwnerId > 0 && PerkRuntime.Has(mItem.OwnerId, "mine_wander")) {
+     // Only wrap/nudge back if absurdly far beyond off-screen margin (allows full off-screen roaming!)
+     Fix padX = (Fix)28L;
+     Fix padY = (Fix)22L;
+     var mBody = wanderMine.GetComponent<BoplBody>();
+     if (mBody != null) {
+      int mid = wanderMine.GetInstanceID();
+      Vec2 dir;
+      if (!PerkRuntime.MineWanderTarget.TryGetValue(mid, out dir)) dir = Vec2.up;
+      if (pos.x < leftX - padX) { dir = new Vec2(Fix.Abs(dir.x) + (Fix)0.4, dir.y); PerkRuntime.MineWanderTarget[mid] = Vec2.NormalizedSafe(dir); }
+      else if (pos.x > rightX + padX) { dir = new Vec2(-Fix.Abs(dir.x) - (Fix)0.4, dir.y); PerkRuntime.MineWanderTarget[mid] = Vec2.NormalizedSafe(dir); }
+      if (pos.y < botY - (Fix)6L) { dir = new Vec2(dir.x, Fix.Abs(dir.y) + (Fix)0.5); PerkRuntime.MineWanderTarget[mid] = Vec2.NormalizedSafe(dir); }
+      else if (pos.y > topY + padY) { dir = new Vec2(dir.x, -Fix.Abs(dir.y) - (Fix)0.4); PerkRuntime.MineWanderTarget[mid] = Vec2.NormalizedSafe(dir); }
+     }
+     return false;
+    }
+   }
+
    // 1. Portal Boulder Unique (Rock): wrap to opposite side!
    var rock = __instance.GetComponent<BounceBall>();
    if (rock != null && !rock.IsDestroyed) {
@@ -1260,29 +1490,89 @@ namespace BoplDraft {
     }
    }
 
-   // 2. Emergency Recall Unique (Teleport): if falling OOB & marker placed & Teleport ready -> auto-use!
-   var sc = __instance.GetComponent<SlimeController>();
-   if (sc != null && !sc.IsDestroyed && PerkRuntime.Has(sc.playerNumber, "tp_safety")) {
-    if (sc.abilities != null) {
-     var timers = PerkRuntime.SlimeTimersField != null ? PerkRuntime.SlimeTimersField.GetValue(sc) as Fix[] : null;
-     for (int i = 0; i < sc.abilities.Count; i++) {
-      var ab = sc.abilities[i];
-      if (ab == null || ab.IsDestroyed) continue;
-      var tp = ab.GetComponent<Teleport>();
-      if (tp == null) continue;
-      var ind = TpIndF.GetValue(tp) as TeleportIndicator;
-      bool ready = timers == null || i >= timers.Length || timers[i] >= ab.GetCooldown();
-      if (ind != null && !ind.IsDestroyed && ready) {
-       // Auto-cast teleport!
-       tp.CastAbility();
-       if (timers != null && i < timers.Length) timers[i] = Fix.Zero;
-       if (sc.body != null) { sc.body.selfImposedVelocity = Vec2.zero; sc.body.externalVelocity = Vec2.zero; }
-       return false;
-      }
-     }
-    }
+   // 2. Emergency Recall Unique (Teleport): recall IMMEDIATELY BEFORE death when hitting bounds!
+   if (TryEmergencyRecall(__instance.gameObject)) {
+    return false;
    }
    return true;
+  }
+
+  // Emergency Recall Unique: also intercept KillZone.OnCollide (water/lava/kill zones) BEFORE KillZone kills the player!
+  public static bool KillZoneRecallPrefix(CollisionInformation __0) {
+   if (!Plugin.Active || Plugin.State != DraftPhase.Fighting) return true;
+   if (__0.layer != LayerMask.NameToLayer("Player")) return true;
+   if (__0.pp.fixTrans == null || __0.pp.fixTrans.IsDestroyed) return true;
+   if (TryEmergencyRecall(__0.pp.fixTrans.gameObject)) {
+    return false;
+   }
+   return true;
+  }
+
+  static bool TryEmergencyRecall(GameObject victimGo) {
+   if (victimGo == null) return false;
+   SlimeController sc = victimGo.GetComponent<SlimeController>();
+   if (sc == null) {
+    var abComp = victimGo.GetComponent<Ability>();
+    if (abComp != null) sc = abComp.GetSlimeController();
+   }
+   if (sc == null || sc.IsDestroyed || !PerkRuntime.Has(sc.playerNumber, "tp_safety")) return false;
+   if (sc.abilities == null) return false;
+
+   var timers = PerkRuntime.SlimeTimersField != null ? PerkRuntime.SlimeTimersField.GetValue(sc) as Fix[] : null;
+   for (int i = 0; i < sc.abilities.Count; i++) {
+    var ab = sc.abilities[i];
+    if (ab == null || ab.IsDestroyed) continue;
+    var tp = ab.GetComponent<Teleport>();
+    if (tp == null) continue;
+    var ind = TpIndF.GetValue(tp) as TeleportIndicator;
+    bool ready = timers == null || i >= timers.Length || timers[i] >= ab.GetCooldown();
+    if (ind != null && !ind.IsDestroyed && ready) {
+     var indFt = TpiFixTransF != null ? TpiFixTransF.GetValue(ind) as FixTransform : ind.GetComponent<FixTransform>();
+     Vec2 destPos = indFt != null ? indFt.position : new Vec2(PerkRuntime.FixFromDouble(ind.transform.position.x), PerkRuntime.FixFromDouble(ind.transform.position.y));
+     var oldFt = victimGo.GetComponent<FixTransform>();
+     Vec2 oldPos = oldFt != null ? oldFt.position : destPos;
+
+     // Immediately relocate the victim BEFORE death (do NOT use delayed TeleportEveryoneLaterThisFrame which fires after death!)
+     var vPhy = victimGo.GetComponent<PlayerPhysics>();
+     if (vPhy != null && vPhy.IsGrounded()) vPhy.UnGround(true, false);
+     if (oldFt != null) { oldFt.position = destPos; oldFt.SyncTransform(); }
+     var vPb = victimGo.GetComponent<PlayerBody>();
+     if (vPb != null) { vPb.position = destPos; vPb.selfImposedVelocity = Vec2.zero; vPb.externalVelocity = Vec2.zero; }
+     var vBb = victimGo.GetComponent<BoplBody>();
+     if (vBb != null) { vBb.position = destPos; vBb.velocity = Vec2.zero; }
+     if (sc.body != null && sc.gameObject != victimGo) {
+      sc.body.position = destPos;
+      sc.body.selfImposedVelocity = Vec2.zero;
+      sc.body.externalVelocity = Vec2.zero;
+     }
+
+     // Put Teleport on cooldown & consume marker cleanly
+     if (timers != null && i < timers.Length) timers[i] = Fix.Zero;
+     TpIndF.SetValue(tp, null);
+     Updater.DestroyFix(ind.gameObject);
+
+     // Visual particles + sound + Temporal Reset / Parting Gift synergy!
+     try {
+      AudioManager.Get().Play("swap");
+      var partPrefab = TpCastPartF != null ? TpCastPartF.GetValue(tp) as ParticleSystem : null;
+      if (partPrefab != null) {
+       var p1 = UObj.Instantiate(partPrefab, new Vector3((float)oldPos.x, (float)oldPos.y, 0f), Quaternion.identity);
+       UObj.Destroy(p1.gameObject, 2f);
+       var p2 = UObj.Instantiate(partPrefab, new Vector3((float)destPos.x, (float)destPos.y, 0f), Quaternion.identity);
+       UObj.Destroy(p2.gameObject, 2f);
+      }
+     } catch { }
+     if (PerkRuntime.Has(sc.playerNumber, "tp_refresh")) {
+      if (timers != null) {
+       for (int k = 0; k < sc.abilities.Count && k < timers.Length; k++) {
+        if (k != i) timers[k] = (Fix)100000L;
+       }
+      }
+     }
+     return true;
+    }
+   }
+   return false;
   }
  }
 }

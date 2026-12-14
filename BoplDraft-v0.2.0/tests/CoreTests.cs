@@ -60,10 +60,15 @@ public static class CoreTests {
    DraftConfig.ResetAllToDefaults();
    var weapons = Weapons();
    Check(weapons.Count == 29, "roster count 29");
-   Check(Catalog.Perks.Count == 267, "catalog count 267 (got " + Catalog.Perks.Count + ")");
+   Check(Catalog.Perks.Count == 266, "catalog count 266 (got " + Catalog.Perks.Count + ")");
    Check(Catalog.Perk("gen_scavenger") == null, "Scavenger removed");
    Check(Catalog.Perk("time_rewind") == null, "Temporal Anchor removed");
    Check(Catalog.Perk("push_slow") == null, "Sticky Push removed");
+   Check(Catalog.Perk("tesla_rod") == null, "Lightning Rod removed");
+   Check(Catalog.Perk("push_shrink").Name == "Gorilla Grip", "Crushing Grip renamed to Gorilla Grip");
+   Check(Catalog.Perk("spike_boomerang").Name == "Parting Shot", "Boomerang Spike renamed to Parting Shot");
+   Check(String.IsNullOrEmpty(Catalog.Perk("tesla_extra").ExclusiveGroup) && String.IsNullOrEmpty(Catalog.Perk("tesla_self_coil").ExclusiveGroup), "Living Conduit and Tesla Grid no longer mutually exclusive");
+   Check(PerkFormatting.Colorize("Reduces cooldown and explosion area").Contains("<color="), "PerkFormatting colorizes keywords");
    Check(Math.Abs(Catalog.Perk("invis_speed").Val(0) - 40.0) < 1e-6 && Math.Abs(Catalog.Perk("invis_speed").Val(1) - 80.0) < 1e-6 && Math.Abs(Catalog.Perk("invis_speed").Val(2) - 120.0) < 1e-6, "Phantom Sprint 40/80/120");
    Check(Catalog.Perks.Count(p => p.IsNegative) == 19, "19 Devil's Bargain negative perks");
    Check(Catalog.Perks.Count(p => p.IsNegative && p.ClientOnly) == 4, "4 client-sided curses");
@@ -384,13 +389,45 @@ public static class CoreTests {
    Check(cb.Credits == creditsBefore + 6, "Butter Slime granted 6th reroll on final active round");
    Check(cb.ActiveCurseCount() == 0 && cb.Level("neg_butter_slime") == 0 && cb.CurseRounds.Count == 0, "curses automatically disappear after 6 rounds");
 
-   // Echolocation: player chooses specific weapon (or General) for 1-time guaranteed Rare/Unique next draft
+   // Echolocation: ALL normal choices next draft are for the chosen weapon, prioritizing Unique -> Rare -> Common (never General!)
    Check(curseEng.Choose(cb, new Card(Kind.Perk, "neg_echolocation"), 0), "pick Echolocation targeting Bow");
-   Check(cb.PendingGuaranteedRare && cb.PendingGuaranteedTargets.Count == 1 && cb.PendingGuaranteedTargets[0] == "Bow", "Echolocation sets targeted Bow guarantee");
+   Check(cb.PendingGuaranteedRare && cb.PendingGuaranteedTargets.Count == 1 && cb.PendingGuaranteedTargets[0] == "ALL:Bow", "Echolocation sets ALL:Bow guarantee");
    var echoOffer = curseEng.Offer(cb, false);
-   Check(echoOffer.Any(c => c.Kind == Kind.Perk && Catalog.Perk(c.Id).Weapon == "Bow" && (Catalog.Perk(c.Id).Rarity == Rarity.Rare || Catalog.Perk(c.Id).Rarity == Rarity.Unique)), "Echolocation guarantees Rare/Unique for chosen weapon (Bow)");
+   var echoNormalCards = echoOffer.Where(c => !(c.Kind == Kind.Perk && Catalog.Perk(c.Id).IsNegative)).ToList();
+   Check(echoNormalCards.Count >= DraftConfig.Settings.OfferCount, "Echolocation fills all normal offer slots");
+   Check(echoNormalCards.All(c => c.Kind == Kind.Perk && Catalog.Perk(c.Id).Weapon == "Bow"), "All Echolocation choices belong to chosen weapon (Bow, never General)");
+   Check(echoNormalCards.Count(c => Catalog.Perk(c.Id).Rarity == Rarity.Unique) >= 2, "Echolocation prioritizes Uniques first");
    curseEng.Skip(cb);
    Check(!cb.PendingGuaranteedRare, "PendingGuaranteedTargets cleared after draft");
+
+   // Weapon-targeted curses cannot be offered with 0 weapons & never produce General perks
+   var zeroWepEng = new Engine(weapons, Catalog.Perks, 777, 10);
+   var zwb = zeroWepEng.Add(1, 0);
+   Check(!zwb.Eligible(Catalog.Perk("neg_pogo")) && !zwb.Eligible(Catalog.Perk("neg_poison_trail")) && !zwb.Eligible(Catalog.Perk("neg_forced_ability")) && !zwb.Eligible(Catalog.Perk("neg_echolocation")), "weapon-targeted curses ineligible at 0 weapons");
+
+   // Living Conduit + Tesla Grid can be picked together!
+   var teslaEng = new Engine(weapons, Catalog.Perks, 778, 10);
+   var tb = teslaEng.Add(1, 0);
+   teslaEng.Choose(tb, new Card(Kind.Weapon, "Tesla Coil"));
+   Check(teslaEng.Choose(tb, new Card(Kind.Perk, "tesla_self_coil")) && teslaEng.Choose(tb, new Card(Kind.Perk, "tesla_extra")), "Living Conduit + Tesla Grid stack together");
+
+   // Save/Load matching by SteamId (even when Player IDs and Teams are swapped in new lobby!)
+   var steamSaveEng = new Engine(weapons, Catalog.Perks, 919, 10);
+   var ssA = steamSaveEng.Add(1, 0); ssA.SteamId = 76561198000000001UL;
+   var ssB = steamSaveEng.Add(2, 1); ssB.SteamId = 76561198000000002UL;
+   steamSaveEng.Choose(ssA, new Card(Kind.Weapon, "Bow"));
+   steamSaveEng.Choose(ssA, new Card(Kind.Perk, "bow_speed"));
+   steamSaveEng.Choose(ssB, new Card(Kind.Weapon, "Meteor"));
+   steamSaveEng.EndRound(0);
+   string steamSaveTxt = MatchSaveManager.Serialize(steamSaveEng);
+   var steamLoaded = MatchSaveManager.Deserialize(steamSaveTxt);
+   var steamTarget = new Engine(weapons, Catalog.Perks, 1, 10);
+   // Swap IDs: SteamUser1 is now P4 Team 1, SteamUser2 is now P1 Team 0!
+   var stP1 = steamTarget.Add(1, 0); stP1.SteamId = 76561198000000002UL;
+   var stP4 = steamTarget.Add(4, 1); stP4.SteamId = 76561198000000001UL;
+   Check(steamTarget.ApplySaveData(steamLoaded), "ApplySaveData matched by SteamId");
+   Check(stP4.Equipped("Bow") && stP4.Level("bow_speed") == 1 && stP1.Equipped("Meteor"), "SteamId matched exact player builds despite swapped player IDs");
+   Check(steamTarget.Score(1) == 1 && steamTarget.Score(0) == 0, "SteamId load remapped team scores to new teams");
 
    // Pogo Bopl: targeted Rare/Unique + suppresses weapons in draft for its duration!
    Check(curseEng.Choose(cb, new Card(Kind.Perk, "neg_pogo", "Dash")), "pick Pogo Bopl targeting Dash");

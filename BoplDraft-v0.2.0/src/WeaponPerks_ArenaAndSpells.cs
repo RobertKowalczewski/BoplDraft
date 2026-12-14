@@ -142,7 +142,9 @@ namespace BoplDraft {
   static readonly HashSet<int> ProcessedReviveArrivals = new HashSet<int>();
   static readonly HashSet<int> AppliedBlackHoles = new HashSet<int>();
   static readonly HashSet<int> AppliedGusts = new HashSet<int>();
+  static readonly HashSet<int> TriggeredPartingShots = new HashSet<int>();
   static readonly Dictionary<int, List<SpikeAttack>> PlayerSpikeLists = new Dictionary<int, List<SpikeAttack>>();
+  static readonly Dictionary<int, List<StretchableLightning>> SelfLoopBeams = new Dictionary<int, List<StretchableLightning>>();
 
   public static void ResetCaches() {
    BaseCastTime.Clear(); BasePlatSpd.Clear(); BasePlatArea.Clear(); BasePlatMaxSz.Clear(); BasePlatMaxTime.Clear(); BasePlatExitTime.Clear();
@@ -151,7 +153,7 @@ namespace BoplDraft {
    BaseMagProjPull.Clear(); BaseMagWallPull.Clear(); BaseMagFire.Clear(); BaseMagFireMines.Clear();
    BaseMagFireRag.Clear(); BaseMagFireBH.Clear(); BaseMagFireRock.Clear(); BaseMagFireMis.Clear(); BaseMagFireBoul.Clear();
    AppliedReviveParticles.Clear(); ProcessedReviveArrivals.Clear(); AppliedBlackHoles.Clear();
-   AppliedGusts.Clear(); PlayerSpikeLists.Clear();
+   AppliedGusts.Clear(); TriggeredPartingShots.Clear(); PlayerSpikeLists.Clear(); SelfLoopBeams.Clear();
   }
 
   public static void InstallPatches(Harmony h) {
@@ -171,6 +173,8 @@ namespace BoplDraft {
    // Spike
    h.Patch(AccessTools.Method(typeof(Spike), "CastSpike"), new HarmonyMethod(typeof(WeaponPerks_ArenaAndSpells), "SpikeCastPrefix"), new HarmonyMethod(typeof(WeaponPerks_ArenaAndSpells), "SpikeCastPostfix"));
    h.Patch(AccessTools.Method(typeof(SpikeAttack), "OnCollide"), null, new HarmonyMethod(typeof(WeaponPerks_ArenaAndSpells), "SpikeAttackCollidePostfix"));
+   h.Patch(AccessTools.Method(typeof(Updater), "DestroyFix", new Type[] { typeof(GameObject) }), new HarmonyMethod(typeof(WeaponPerks_ArenaAndSpells), "DestroyFixGoPrefix"), null);
+   h.Patch(AccessTools.Method(typeof(Updater), "DestroyFix", new Type[] { typeof(MonoBehaviour) }), new HarmonyMethod(typeof(WeaponPerks_ArenaAndSpells), "DestroyFixMbPrefix"), null);
 
    // CastSpell (Time Stop & Black Hole)
    h.Patch(AccessTools.Method(typeof(CastSpell), "OnEnterAbility"), null, new HarmonyMethod(typeof(WeaponPerks_ArenaAndSpells), "CastSpellEnterPostfix"));
@@ -198,6 +202,7 @@ namespace BoplDraft {
    h.Patch(AccessTools.Method(typeof(BlackHoleClap), "FireCommon"), new HarmonyMethod(typeof(WeaponPerks_ArenaAndSpells), "BlackHoleClapFirePrefix"), new HarmonyMethod(typeof(WeaponPerks_ArenaAndSpells), "BlackHoleClapFirePostfix"));
    h.Patch(AccessTools.Method(typeof(BlackHole), "set_OwnerId"), null, new HarmonyMethod(typeof(WeaponPerks_ArenaAndSpells), "BhOwnedPostfix"));
    h.Patch(AccessTools.Method(typeof(BlackHole), "OnCollide"), new HarmonyMethod(typeof(WeaponPerks_ArenaAndSpells), "BhCollidePrefix"), null);
+   h.Patch(AccessTools.Method(typeof(BlackHole), "GravityForce"), null, new HarmonyMethod(typeof(WeaponPerks_ArenaAndSpells), "BhGravityForcePostfix"));
 
    // Meteor
    h.Patch(AccessTools.Method(typeof(MeteorSmash), "OnEnterAbility"), null, new HarmonyMethod(typeof(WeaponPerks_ArenaAndSpells), "MeteorEnterPostfix"));
@@ -1330,13 +1335,14 @@ namespace BoplDraft {
    __instance.G *= forceMul;
    __instance.playerForce *= forceMul;
 
-   // White Hole Unique: replace Black Hole with native White Hole (+500% push force)!
+   // White Hole Unique: replace Black Hole with native White Hole (+500% push force & +300% push area = 4x area -> 2x push radius)!
    if (PerkRuntime.Has(__0, "bh_white_hole")) {
     Fix baseM = Fix.Max(Fix.Abs(__instance.GetMass()), Fix.Max(Fix.Abs(__instance.startingMass), (Fix)10L));
     __instance.SetMass(-baseM);
     Fix pushMul = PerkRuntime.IncreaseFix(__0, "bh_white_hole"); // 1 + 5.0 = 6.0x!
     __instance.G *= pushMul;
     __instance.playerForce *= pushMul;
+    __instance.influenceRadiusMultiplier *= (Fix)2L;
    }
 
    // Disco Ball Rare: starts shooting beam upward relative to caster immediately; rotates clockwise after 2s!
@@ -1348,6 +1354,17 @@ namespace BoplDraft {
      Age = Fix.Zero,
      RotatedRad = Fix.Zero
     };
+   }
+  }
+
+  // Void Echo & Hawking Burst: echoed/ejected projectiles must NEVER get sucked into their source Black Hole!
+  public static void BhGravityForcePostfix(BlackHole __instance, FixTransform __2, ref Fix __result) {
+   if (!Plugin.Active || __instance == null || __2 == null || __result == Fix.Zero) return;
+   var bb = __2.GetComponent<BoplBody>();
+   if (bb == null) return;
+   int ignoredBh;
+   if (PerkRuntime.IgnoredBlackHoleByBody.TryGetValue(bb.GetInstanceID(), out ignoredBh) && ignoredBh == __instance.GetInstanceID()) {
+    __result = Fix.Zero;
    }
   }
 
@@ -1726,7 +1743,8 @@ namespace BoplDraft {
     }
    }
 
-   // Crushing Impact Rare (+30%/+60%/+90%): slam the impacted platform visibly in the smash direction!
+   // Crushing Impact Rare (+30%/+60%/+90%): vanilla groundForce is already scaled by ApplyStatic;
+   // add only a modest directional nudge in smashDir (especially for Aimed Meteor) instead of triple-dipping huge impulses!
    if (PerkRuntime.Has(pid, "meteor_crush") && ground != null && !ground.IsDestroyed && body != null) {
     var gb = ground.GetGroundBody();
     if (gb != null && !gb.IsDestroyed) {
@@ -1739,11 +1757,7 @@ namespace BoplDraft {
       }
      }
      Fix crushPct = PerkRuntime.FixFromDouble(PerkRuntime.Val(pid, "meteor_crush") / 100.0);
-     Fix charged = MetTimePassedF != null ? (Fix)MetTimePassedF.GetValue(__instance) : Fix.One;
-     Fix chargeBoost = Fix.Clamp(charged / Fix.Max((Fix)0.4, __instance.maxHoldTime), (Fix)0.6, (Fix)2L);
-     Fix kick = (Fix)11L * crushPct * chargeBoost;
-     gb.velocity += smashDir * kick;
-     gb.AddForceAtPosition(smashDir * ((Fix)900L * crushPct * chargeBoost), body.position, ForceMode2D.Impulse);
+     gb.velocity += smashDir * ((Fix)2.2 * crushPct);
     }
    }
 
@@ -1840,8 +1854,9 @@ namespace BoplDraft {
    t += GameTime.FixedDeltaTime(pid, __0);
    PerkRuntime.PushInvincTimer[cid] = t;
    Fix maxDur = PerkRuntime.FixFromDouble(PerkRuntime.Val(pid, "push_invinc"));
-   if (t >= maxDur && PushExitM != null) {
-    PushExitM.Invoke(__instance, null);
+   // Astral Push Unique: stop invulnerability after 5s WITHOUT cancelling Push!
+   if (t >= maxDur) {
+    PerkRuntime.SetCustomInvulnerable(__instance.GetComponent<PlayerCollision>(), InvulnBits.Push, false);
    }
   }
 
@@ -1850,12 +1865,15 @@ namespace BoplDraft {
    PerkRuntime.SetCustomInvulnerable(__instance.GetComponent<PlayerCollision>(), InvulnBits.Push, false);
   }
 
-  // ==================== TESLA COIL (5 PERKS — INVISIBLE COILS REMOVED) ====================
+  // ==================== TESLA COIL (4 PERKS — LIVING CONDUIT + TESLA GRID STACKABLE!) ====================
+  static int ComputeTeslaCap(int pid) {
+   int baseCap = 2 + (int)Math.Round(PerkRuntime.Val(pid, "tesla_extra"));
+   return PerkRuntime.Has(pid, "tesla_self_coil") ? Math.Max(1, baseCap - 1) : baseCap;
+  }
+
   public static void TeslaPlacePrefix(PlaceSparkNode __instance, int __0) {
    if (!Plugin.Active || __instance == null || __0 <= 0) return;
-   int desiredCap = 2;
-   if (PerkRuntime.Has(__0, "tesla_self_coil")) desiredCap = 1;
-   else desiredCap = 2 + (int)Math.Round(PerkRuntime.Val(__0, "tesla_extra"));
+   int desiredCap = ComputeTeslaCap(__0);
    var buf = TeslaBufF.GetValue(__instance) as RingBuffer<SimpleSparkNode>;
    if (buf != null && buf.Length != desiredCap) {
     var next = new RingBuffer<SimpleSparkNode>(desiredCap);
@@ -1877,12 +1895,23 @@ namespace BoplDraft {
    }
    list.RemoveAll(x => x == null || x.IsDestroyed);
    list.Add(node);
-   int cap = PerkRuntime.Has(__0, "tesla_self_coil") ? 1 : (2 + (int)Math.Round(PerkRuntime.Val(__0, "tesla_extra")));
+   int cap = ComputeTeslaCap(__0);
    while (list.Count > cap) list.RemoveAt(0);
    RebuildExtraTeslaBeams(__0);
   }
 
-  // Closed-loop electricity across all coils (Q14) OR player-as-2nd-coil (Living Conduit)
+  static StretchableLightning SpawnWarmupBeam(int pid) {
+   var go = FixTransform.InstantiateFixed(PerkRuntime.LightningPrefab, Vec2.zero);
+   go.SetActive(false);
+   var sl = go.GetComponent<StretchableLightning>();
+   if (sl != null) {
+    sl.InitLightning(pid);
+    PerkRuntime.ExtraBeamWarmupTimers[sl.GetInstanceID()] = (Fix)0.65;
+   }
+   return sl;
+  }
+
+  // Closed-loop electricity across all coils AND player when Living Conduit is owned!
   static void RebuildExtraTeslaBeams(int pid) {
    if (PerkRuntime.LightningPrefab == null) PerkRuntime.CachePrefabs();
    if (PerkRuntime.LightningPrefab == null) return;
@@ -1899,42 +1928,51 @@ namespace BoplDraft {
     Updater.DestroyFix(oldSelf.gameObject);
     PerkRuntime.SelfTeslaBeams.Remove(pid);
    }
+   List<StretchableLightning> oldSelfLoops;
+   if (SelfLoopBeams.TryGetValue(pid, out oldSelfLoops)) {
+    for (int i = 0; i < oldSelfLoops.Count; i++) if (oldSelfLoops[i] != null && !oldSelfLoops[i].IsDestroyed) Updater.DestroyFix(oldSelfLoops[i].gameObject);
+    oldSelfLoops.Clear();
+   } else {
+    oldSelfLoops = new List<StretchableLightning>();
+    SelfLoopBeams[pid] = oldSelfLoops;
+   }
 
    List<SimpleSparkNode> nodes;
    if (!PerkRuntime.TeslaCoilLists.TryGetValue(pid, out nodes)) return;
    nodes.RemoveAll(x => x == null || x.IsDestroyed);
+   if (nodes.Count == 0) return;
 
-   if (PerkRuntime.Has(pid, "tesla_self_coil") && nodes.Count >= 1) {
-    var go = FixTransform.InstantiateFixed(PerkRuntime.LightningPrefab, Vec2.zero);
-    go.SetActive(false);
-    var sl = go.GetComponent<StretchableLightning>();
-    if (sl != null) {
-     sl.InitLightning(pid);
-     PerkRuntime.SelfTeslaBeams[pid] = sl;
-     PerkRuntime.ExtraBeamWarmupTimers[sl.GetInstanceID()] = (Fix)0.65;
-     AudioManager.Get().Play("loadLightning");
+   bool playedLoad = false;
+   if (PerkRuntime.Has(pid, "tesla_self_coil")) {
+    if (nodes.Count == 1) {
+     var sl = SpawnWarmupBeam(pid);
+     if (sl != null) { oldSelfLoops.Add(sl); playedLoad = true; }
+    } else {
+     for (int i = 0; i < nodes.Count - 1; i++) {
+      var a = nodes[i];
+      var b = nodes[i + 1];
+      if (a.childNode == b || b.childNode == a) continue;
+      var sl = SpawnWarmupBeam(pid);
+      if (sl != null) { old.Add(sl); playedLoad = true; }
+     }
+     var slFirst = SpawnWarmupBeam(pid);
+     if (slFirst != null) { oldSelfLoops.Add(slFirst); playedLoad = true; }
+     var slLast = SpawnWarmupBeam(pid);
+     if (slLast != null) { oldSelfLoops.Add(slLast); playedLoad = true; }
     }
+    if (playedLoad) AudioManager.Get().Play("loadLightning");
     return;
    }
 
-   // Closed loop for 3+ coils: connect (0->1, 1->2, ..., N-1->0) using extra beams where vanilla doesn't already connect!
-   // Start INACTIVE with vanilla-style 0.65s windup delay so placing a coil never insta-kills the placer!
    if (nodes.Count >= 3) {
-    bool playedLoad = false;
     for (int i = 0; i < nodes.Count; i++) {
      var a = nodes[i];
      var b = nodes[(i + 1) % nodes.Count];
      if (a.childNode == b || b.childNode == a) continue;
-     var go = FixTransform.InstantiateFixed(PerkRuntime.LightningPrefab, Vec2.zero);
-     go.SetActive(false);
-     var sl = go.GetComponent<StretchableLightning>();
-     if (sl != null) {
-      sl.InitLightning(pid);
-      old.Add(sl);
-      PerkRuntime.ExtraBeamWarmupTimers[sl.GetInstanceID()] = (Fix)0.65;
-      if (!playedLoad) { AudioManager.Get().Play("loadLightning"); playedLoad = true; }
-     }
+     var sl = SpawnWarmupBeam(pid);
+     if (sl != null) { old.Add(sl); playedLoad = true; }
     }
+    if (playedLoad) AudioManager.Get().Play("loadLightning");
    }
   }
 
@@ -2116,6 +2154,46 @@ namespace BoplDraft {
    }
   }
 
+  // Parting Shot Unique (renamed Boomerang Spike): trigger whenever a Spike is deleted (including by hitting the Spike cap or platform death)!
+  public static void DestroyFixGoPrefix(GameObject __0) {
+   if (!Plugin.Active || Plugin.State != DraftPhase.Fighting || __0 == null) return;
+   var sp = __0.GetComponent<SpikeAttack>();
+   if (sp != null) TryTriggerPartingShot(sp);
+  }
+
+  public static void DestroyFixMbPrefix(MonoBehaviour __0) {
+   if (!Plugin.Active || Plugin.State != DraftPhase.Fighting || __0 == null) return;
+   var sp = __0 as SpikeAttack;
+   if (sp == null) sp = __0.GetComponent<SpikeAttack>();
+   if (sp != null) TryTriggerPartingShot(sp);
+  }
+
+  static void TryTriggerPartingShot(SpikeAttack sp) {
+   if (sp == null) return;
+   int sid = sp.GetInstanceID();
+   int owner;
+   if (!PerkRuntime.SpikeOwnerById.TryGetValue(sid, out owner) || owner <= 0) return;
+   if (!PerkRuntime.Has(owner, "spike_boomerang")) return;
+   if (!TriggeredPartingShots.Add(sid)) return;
+   var ft = SpikeFtF != null ? SpikeFtF.GetValue(sp) as FixTransform : sp.GetComponent<FixTransform>();
+   Vec2 pos = ft != null ? ft.position : new Vec2(PerkRuntime.FixFromDouble(sp.transform.position.x), PerkRuntime.FixFromDouble(sp.transform.position.y));
+   Vec2 targetPos; SlimeController sc;
+   Vec2 dir = Vec2.up;
+   if (PerkRuntime.FindNearestEnemy(owner, pos, out targetPos, out sc)) {
+    dir = Vec2.NormalizedSafe(targetPos - pos);
+   }
+   if (PerkRuntime.ArrowPrefab == null) PerkRuntime.CachePrefabs();
+   if (PerkRuntime.ArrowPrefab != null) {
+    var proj = FixTransform.InstantiateFixed(PerkRuntime.ArrowPrefab, pos);
+    proj.velocity = dir * (Fix)28L;
+    proj.up = dir;
+    proj.Scale = (Fix)1.6;
+    var pComp = proj.GetComponent<Projectile>();
+    if (pComp != null) { pComp.SetPlayerId(owner); pComp.canHurtOwner = false; }
+    PerkRuntime.HomingObjects.Add(new HomingEntry { Body = proj, OwnerId = owner, TurnRate = (Fix)6L, MinSpeed = (Fix)22L, MaxLife = (Fix)5L });
+   }
+  }
+
   static void TickSpikes(Fix dt) {
    var spikes = UObj.FindObjectsOfType<SpikeAttack>();
    for (int i = 0; i < spikes.Length; i++) {
@@ -2133,24 +2211,10 @@ namespace BoplDraft {
     var ft = SpikeFtF.GetValue(sp) as FixTransform;
     var hb = SpikeHbF.GetValue(sp) as DPhysicsBox;
 
-    // Boomerang Spike Unique: if carrying platform destroyed or fell near OOB, launch at nearest enemy!
+    // Parting Shot: if carrying platform was destroyed or fell near water, destroy the spike (which triggers TryTriggerPartingShot cleanly!)
     if (PerkRuntime.Has(owner, "spike_boomerang") && ft != null) {
      bool platGone = srr == null || srr.IsDestroyed || (srr.rr != null && srr.rr.position.y < SceneBounds.WaterHeight + (Fix)2L);
      if (platGone) {
-      Vec2 targetPos; SlimeController sc;
-      Vec2 dir = Vec2.up;
-      if (PerkRuntime.FindNearestEnemy(owner, ft.position, out targetPos, out sc)) {
-       dir = Vec2.NormalizedSafe(targetPos - ft.position);
-      }
-      if (PerkRuntime.ArrowPrefab != null) {
-       var proj = FixTransform.InstantiateFixed(PerkRuntime.ArrowPrefab, ft.position);
-       proj.velocity = dir * (Fix)28L;
-       proj.up = dir;
-       proj.Scale = (Fix)1.6;
-       var pComp = proj.GetComponent<Projectile>();
-       if (pComp != null) { pComp.SetPlayerId(owner); pComp.canHurtOwner = false; }
-       PerkRuntime.HomingObjects.Add(new HomingEntry { Body = proj, OwnerId = owner, TurnRate = (Fix)6L, MinSpeed = (Fix)22L, MaxLife = (Fix)5L });
-      }
       Updater.DestroyFix(sp.gameObject);
       continue;
      }
@@ -2355,8 +2419,10 @@ namespace BoplDraft {
     List<SimpleSparkNode> pNodes;
     if (!PerkRuntime.TeslaCoilLists.TryGetValue(pid, out pNodes)) continue;
     pNodes.RemoveAll(x => x == null || x.IsDestroyed);
+    bool hasSelf = PerkRuntime.Has(pid, "tesla_self_coil");
+    int edgeLimit = hasSelf ? Math.Max(0, pNodes.Count - 1) : pNodes.Count;
     int bIdx = 0;
-    for (int i = 0; i < pNodes.Count && bIdx < beams.Count; i++) {
+    for (int i = 0; i < edgeLimit && bIdx < beams.Count; i++) {
      var a = pNodes[i];
      var b = pNodes[(i + 1) % pNodes.Count];
      if (a.childNode == b || b.childNode == a) continue;
@@ -2368,60 +2434,44 @@ namespace BoplDraft {
       AudioManager.Get().Play("lightning");
      }
     }
+    for (int k = bIdx; k < beams.Count; k++) {
+     if (beams[k] != null && !beams[k].IsDestroyed && beams[k].gameObject.activeSelf) beams[k].gameObject.SetActive(false);
+    }
    }
 
-   // 4. Update Living Conduit (player-as-2nd-coil) beam
-   foreach (var kv in PerkRuntime.SelfTeslaBeams.ToList()) {
+   // 4. Update Living Conduit beams (1 coil: Coil0 <-> Player; 2+ coils with Tesla Grid: Coil0 <-> Player AND Coil(N-1) <-> Player to complete the loop!)
+   foreach (var kv in SelfLoopBeams.ToList()) {
     int pid = kv.Key;
-    var sl = kv.Value;
-    if (sl == null || sl.IsDestroyed) { PerkRuntime.SelfTeslaBeams.Remove(pid); continue; }
-    List<SimpleSparkNode> pNodes;
-    if (!PerkRuntime.TeslaCoilLists.TryGetValue(pid, out pNodes) || pNodes.Count == 0 || pNodes[0] == null || pNodes[0].IsDestroyed) {
-     Updater.DestroyFix(sl.gameObject);
-     PerkRuntime.SelfTeslaBeams.Remove(pid);
-     continue;
-    }
+    var sBeams = kv.Value;
+    List<SimpleSparkNode> pNodes = null;
     var p = PlayerHandler.Get().GetPlayer(pid);
-    if (p == null || !p.IsAlive) {
-     Updater.DestroyFix(sl.gameObject);
-     PerkRuntime.SelfTeslaBeams.Remove(pid);
+    bool valid = p != null && p.IsAlive && PerkRuntime.TeslaCoilLists.TryGetValue(pid, out pNodes) && pNodes != null;
+    if (valid) pNodes.RemoveAll(x => x == null || x.IsDestroyed);
+    if (!valid || pNodes.Count == 0) {
+     for (int i = 0; i < sBeams.Count; i++) {
+      if (sBeams[i] != null && !sBeams[i].IsDestroyed) Updater.DestroyFix(sBeams[i].gameObject);
+     }
+     sBeams.Clear();
+     SelfLoopBeams.Remove(pid);
      continue;
     }
-    PositionLightningBetween(sl, NodeOrbWorldPos(pNodes[0]), p.Position, NodeLightningLineLen(pNodes[0]));
-    if (!sl.gameObject.activeSelf && !PerkRuntime.ExtraBeamWarmupTimers.ContainsKey(sl.GetInstanceID())) {
-     sl.gameObject.SetActive(true);
-     AudioManager.Get().Play("lightning");
+    if (sBeams.Count >= 1 && sBeams[0] != null && !sBeams[0].IsDestroyed) {
+     PositionLightningBetween(sBeams[0], NodeOrbWorldPos(pNodes[0]), p.Position, NodeLightningLineLen(pNodes[0]));
+     if (!sBeams[0].gameObject.activeSelf && !PerkRuntime.ExtraBeamWarmupTimers.ContainsKey(sBeams[0].GetInstanceID())) {
+      sBeams[0].gameObject.SetActive(true);
+      AudioManager.Get().Play("lightning");
+     }
     }
-   }
-
-   // 5. Lightning Rod Unique: enemy projectiles passing through Tesla electricity are zapped and destroyed (no limit!)
-   var allBeams = UObj.FindObjectsOfType<StretchableLightning>();
-   LayerMask projMask = (1 << LayerMask.NameToLayer("Projectile")) | (1 << LayerMask.NameToLayer("item"));
-   PhysicsParent[] hits = new PhysicsParent[12];
-   for (int i = 0; i < allBeams.Length; i++) {
-    var sl = allBeams[i];
-    if (sl == null || sl.IsDestroyed || !sl.gameObject.activeInHierarchy) continue;
-    int owner = sl.GetPlayerId();
-    if (owner <= 0 || !PerkRuntime.Has(owner, "tesla_rod")) continue;
-    var box = sl.GetComponent<DPhysicsBox>();
-    if (box == null || box.IsDestroyed) continue;
-    var ft = sl.GetComponent<FixTransform>();
-    if (ft == null) continue;
-    // Sample along lightning beam
-    Vec2 ext = box.CalcExtents();
-    Vec2 start = ft.position - ft.right * ext.x;
-    Vec2 end = ft.position + ft.right * ext.x;
-    for (int s = 0; s <= 4; s++) {
-     Vec2 pt = Vec2.Lerp(start, end, (Fix)s / (Fix)4L);
-     int n = DetPhysics.Get().CircleCastAll(pt, (Fix)1.3, projMask, ref hits);
-     for (int k = 0; k < n; k++) {
-      if (hits[k].fixTrans == null || hits[k].fixTrans.IsDestroyed) continue;
-      var go = hits[k].fixTrans.gameObject;
-      var proj = go.GetComponent<Projectile>();
-      var it = go.GetComponent<Item>();
-      int pOwner = proj != null ? proj.GetPlayerId() : (it != null ? it.OwnerId : -1);
-      if (pOwner == owner || (pOwner > 0 && !PerkRuntime.AreEnemies(owner, pOwner))) continue;
-      Updater.DestroyFix(go);
+    if (sBeams.Count >= 2 && sBeams[1] != null && !sBeams[1].IsDestroyed) {
+     if (pNodes.Count >= 2) {
+      var lastNode = pNodes[pNodes.Count - 1];
+      PositionLightningBetween(sBeams[1], NodeOrbWorldPos(lastNode), p.Position, NodeLightningLineLen(lastNode));
+      if (!sBeams[1].gameObject.activeSelf && !PerkRuntime.ExtraBeamWarmupTimers.ContainsKey(sBeams[1].GetInstanceID())) {
+       sBeams[1].gameObject.SetActive(true);
+       AudioManager.Get().Play("lightning");
+      }
+     } else if (sBeams[1].gameObject.activeSelf) {
+      sBeams[1].gameObject.SetActive(false);
      }
     }
    }

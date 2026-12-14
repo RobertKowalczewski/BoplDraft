@@ -269,7 +269,7 @@ namespace BoplDraft {
   int NavigationCount() {
    if (Plugin.State == DraftPhase.Ready || Plugin.State == DraftPhase.Complete) return 1;
    if (Plugin.Turn == null) return 0;
-   if (Plugin.Replacement != null) return Plugin.Turn.Weapons.Count + (IsEcholocationPicker() ? 2 : 1);
+   if (Plugin.Replacement != null) return Plugin.Turn.Weapons.Count + 1;
    int extras = (Plugin.Turn.Credits > 0 ? 1 : 0) + (Plugin.State == DraftPhase.Draft ? 1 : 0);
    return Plugin.Cards.Count + extras;
   }
@@ -278,8 +278,7 @@ namespace BoplDraft {
    if (Plugin.State == DraftPhase.Ready || Plugin.State == DraftPhase.Complete) { Plugin.Continue(false); return; }
    if (Plugin.Turn == null || !DraftNet.CanLocalAct) return;
    if (Plugin.Replacement != null) {
-    int backIdx = Plugin.Turn.Weapons.Count + (IsEcholocationPicker() ? 1 : 0);
-    if (index >= backIdx) { Plugin.Replacement = null; return; }
+    if (index >= Plugin.Turn.Weapons.Count) { Plugin.Replacement = null; return; }
     Plugin.Commit(Plugin.Replacement, index);
     return;
    }
@@ -292,8 +291,8 @@ namespace BoplDraft {
    if (Plugin.State == DraftPhase.Draft && offset == 0) Plugin.Skip();
   }
 
-  GUIStyle Text(int size, Color color, TextAnchor anchor, bool bold = false, bool wordWrap = true) {
-   string key = size + "/" + color.GetHashCode() + "/" + anchor + "/" + bold + "/" + wordWrap;
+  GUIStyle Text(int size, Color color, TextAnchor anchor, bool bold = false, bool wordWrap = true, bool richText = false) {
+   string key = size + "/" + color.GetHashCode() + "/" + anchor + "/" + bold + "/" + wordWrap + "/" + richText;
    GUIStyle style;
    if (textStyles.TryGetValue(key, out style)) return style;
    style = new GUIStyle(GUI.skin.label);
@@ -301,11 +300,21 @@ namespace BoplDraft {
    style.normal.textColor = color;
    style.alignment = anchor;
    style.wordWrap = wordWrap;
+   style.richText = richText;
    style.clipping = TextClipping.Clip;
    style.fontStyle = bold ? FontStyle.Bold : FontStyle.Normal;
    style.padding = new RectOffset(0, 0, 0, 0);
    textStyles[key] = style;
    return style;
+  }
+
+  GUIStyle FitSingleLine(string value, float maxWidth, int maxSize, int minSize, Color color, TextAnchor anchor, bool bold = true) {
+   var content = new GUIContent(value ?? "");
+   for (int sz = maxSize; sz >= minSize; sz--) {
+    var st = Text(sz, color, anchor, bold, false, false);
+    if (st.CalcSize(content).x <= maxWidth) return st;
+   }
+   return Text(minSize, color, anchor, bold, false, false);
   }
 
   Texture2D MakeRounded(int size, int rad) {
@@ -533,14 +542,14 @@ namespace BoplDraft {
    tinyPillStyle.normal.background = tinyPillTexture;
    tinyPillStyle.border = new RectOffset(4, 4, 4, 4);
 
-   title = Text(34, White, TextAnchor.MiddleLeft, true);
-   subtitle = Text(17, Muted, TextAnchor.MiddleLeft);
-   label = Text(19, White, TextAnchor.MiddleLeft, true);
-   small = Text(14, Muted, TextAnchor.MiddleLeft);
-   body = Text(17, White, TextAnchor.MiddleLeft);
-   center = Text(22, White, TextAnchor.MiddleCenter, true);
-   button = Text(16, White, TextAnchor.MiddleCenter, true);
-   selected = Text(16, Ink, TextAnchor.MiddleCenter, true);
+   title = Text(34, White, TextAnchor.MiddleLeft, true, false);
+   subtitle = Text(17, Muted, TextAnchor.MiddleLeft, false, true);
+   label = Text(19, White, TextAnchor.MiddleLeft, true, false);
+   small = Text(14, Muted, TextAnchor.MiddleLeft, false, false);
+   body = Text(17, White, TextAnchor.MiddleLeft, false, true);
+   center = Text(22, White, TextAnchor.MiddleCenter, true, false);
+   button = Text(16, White, TextAnchor.MiddleCenter, true, false);
+   selected = Text(16, Ink, TextAnchor.MiddleCenter, true, false);
    stylesReady = true;
   }
 
@@ -685,8 +694,9 @@ namespace BoplDraft {
    Color fill = !enabled ? Alpha(Panel, 0.78f) : (highlighted ? accent : (hover ? Color.Lerp(CardBg, accent, 0.24f) : CardBg));
    Color border = !enabled ? Alpha(Muted, 0.22f) : (highlighted ? accent : (hover ? accent : Alpha(accent, 0.35f)));
    RoundBox(r, fill, border, 1.5f);
-   GUIStyle st = highlighted ? selected : (enabled ? button : Text(15, Muted, TextAnchor.MiddleCenter, true));
-   if (r.height < 28f) st = Text(12, highlighted ? Ink : (enabled ? White : Muted), TextAnchor.MiddleCenter, true);
+   Color txtCol = highlighted ? Ink : (enabled ? White : Muted);
+   int maxSz = r.height < 28f ? 12 : (r.height < 36f ? 14 : 16);
+   GUIStyle st = FitSingleLine(value, Math.Max(16f, r.width - 12f), maxSz, 10, txtCol, TextAnchor.MiddleCenter, true);
    TextAt(r, value, st);
    bool prev = GUI.enabled; GUI.enabled = active;
    bool hit = GUI.Button(r, GUIContent.none, GUIStyle.none);
@@ -984,9 +994,9 @@ namespace BoplDraft {
     RoundBox(slot, locked ? Alpha(Coral, 0.14f) : Panel, locked ? Alpha(Coral, 0.45f) : Alpha(Muted, 0.25f), 1.2f);
     if (j < b.Weapons.Count) {
      Icon(new Rect(slot.x + 5, slot.y + 5, 32, 32), b.Weapons[j]);
-     TextAt(new Rect(slot.x + 40, slot.y + 1, 73, 41), b.Weapons[j], Text(13, White, TextAnchor.MiddleLeft, true));
+     TextAt(new Rect(slot.x + 40, slot.y + 1, 73, 41), b.Weapons[j], FitSingleLine(b.Weapons[j], 71f, 13, 9, White, TextAnchor.MiddleLeft, true));
     } else {
-     TextAt(slot, locked ? "LOCKED" : "EMPTY", Text(12, locked ? Coral : Muted, TextAnchor.MiddleCenter, locked));
+     TextAt(slot, locked ? "LOCKED" : "EMPTY", Text(12, locked ? Coral : Muted, TextAnchor.MiddleCenter, locked, false));
     }
    }
 
@@ -1111,20 +1121,20 @@ namespace BoplDraft {
     else if (p != null && p.Weapon != null) Icon(new Rect(iconBox.x + 4, iconBox.y + 4, 36, 36), p.Weapon);
     else TextAt(iconBox, "GEN", Text(13, rarity, TextAnchor.MiddleCenter, true, false));
 
-    TextAt(new Rect(r.x + 60, r.y + 36, r.width - 70, 24), name, Text(15, White, TextAnchor.MiddleLeft, true, false));
+    TextAt(new Rect(r.x + 60, r.y + 36, r.width - 70, 24), name, FitSingleLine(name, Math.Max(40f, r.width - 74f), 15, 11, White, TextAnchor.MiddleLeft, true));
     string subLbl = c.Kind == Kind.Weapon ? "WEAPON" : (isCurse ? "CURSE + REWARD" : (p.Weapon == null ? "GENERAL" : p.Weapon.ToUpperInvariant()));
     TextAt(new Rect(r.x + 60, r.y + 58, r.width - 70, 18), subLbl, Text(11, isCurse ? CursePurple : Muted, TextAnchor.MiddleLeft, true, false));
 
     Rect descBox = new Rect(r.x + 10, r.y + 84, r.width - 20, 74);
     Round(descBox, Alpha(isCurse ? CursePurple : rarity, 0.12f));
     if (isCurse && p != null) {
-     TextAt(new Rect(descBox.x + 6, descBox.y + 3, descBox.width - 12, 36), p.Description, Text(11, new Color(1f, 0.80f, 0.88f, 1f), TextAnchor.MiddleCenter, false, true));
-     TextAt(new Rect(descBox.x + 6, descBox.y + 40, descBox.width - 12, 30), "REWARD: " + curseRewardText, Text(11, Gold, TextAnchor.MiddleCenter, true, true));
+     TextAt(new Rect(descBox.x + 6, descBox.y + 3, descBox.width - 12, 36), PerkFormatting.Colorize(p.Description), Text(11, new Color(1f, 0.80f, 0.88f, 1f), TextAnchor.MiddleCenter, false, true, true));
+     TextAt(new Rect(descBox.x + 6, descBox.y + 40, descBox.width - 12, 30), "REWARD: " + curseRewardText, Text(10, Gold, TextAnchor.MiddleCenter, true, true));
     } else if (c.Kind == Kind.Weapon) {
-     TextAt(new Rect(descBox.x + 6, descBox.y + 4, descBox.width - 12, 66), DescribeWeapon(c.Id), Text(12, White, TextAnchor.MiddleCenter, false, true));
+     TextAt(new Rect(descBox.x + 6, descBox.y + 4, descBox.width - 12, 66), PerkFormatting.Colorize(DescribeWeapon(c.Id)), Text(12, White, TextAnchor.MiddleCenter, false, true, true));
     } else if (p != null) {
      int lvl = isPicked ? Math.Max(0, b.Level(p.Id) - 1) : b.Level(p.Id);
-     TextAt(new Rect(descBox.x + 6, descBox.y + 4, descBox.width - 12, 66), p.FormatTierSummary(lvl), Text(12, White, TextAnchor.MiddleCenter, false, true));
+     TextAt(new Rect(descBox.x + 6, descBox.y + 4, descBox.width - 12, 66), PerkFormatting.Colorize(p.FormatTierSummary(lvl)), Text(12, White, TextAnchor.MiddleCenter, false, true, true));
     }
 
     Rect selBtn = new Rect(r.x + 10, r.y + 164, r.width - 20, 28);
@@ -1155,20 +1165,20 @@ namespace BoplDraft {
     else TextAt(halo, "GEN", Text(24, rarity, TextAnchor.MiddleCenter, true));
 
     float nameY = isCurse ? (r.y + 140) : (r.y + 156);
-    TextAt(new Rect(r.x + 10, nameY, r.width - 20, 34), name, Text(narrow ? 18 : 22, isCurse ? Color.Lerp(White, CursePurple, 0.22f) : White, TextAnchor.MiddleCenter, true));
+    TextAt(new Rect(r.x + 10, nameY, r.width - 20, 34), name, FitSingleLine(name, Math.Max(60f, r.width - 24f), narrow ? 18 : 22, 13, isCurse ? Color.Lerp(White, CursePurple, 0.22f) : White, TextAnchor.MiddleCenter, true));
 
     if (isCurse && p != null) {
      Rect curseBox = new Rect(r.x + 12, r.y + 178, r.width - 24, 92);
      RoundBox(curseBox, Alpha(new Color(0.18f, 0.03f, 0.14f, 1f), 0.92f), Alpha(CurseCrimson, 0.55f), 1.3f);
      TextAt(new Rect(curseBox.x + 8, curseBox.y + 4, curseBox.width - 16, 16), "CURSE  (" + curseDur + " ROUNDS)", Text(10, CurseCrimson, TextAnchor.MiddleCenter, true, false));
-     TextAt(new Rect(curseBox.x + 8, curseBox.y + 20, curseBox.width - 16, 68), p.Description, Text(narrow ? 12 : 14, White, TextAnchor.MiddleCenter, false, true));
+     TextAt(new Rect(curseBox.x + 8, curseBox.y + 20, curseBox.width - 16, 68), PerkFormatting.Colorize(p.Description), Text(narrow ? 12 : 14, White, TextAnchor.MiddleCenter, false, true, true));
 
      Rect rewBox = new Rect(r.x + 12, r.y + 276, r.width - 24, 78);
      RoundBox(rewBox, Alpha(new Color(0.14f, 0.11f, 0.04f, 1f), 0.92f), Alpha(Gold, 0.65f), 1.3f);
      TextAt(new Rect(rewBox.x + 8, rewBox.y + 4, rewBox.width - 16, 16), "REWARD", Text(10, Gold, TextAnchor.MiddleCenter, true, false));
-     TextAt(new Rect(rewBox.x + 8, rewBox.y + 20, rewBox.width - 16, 54), curseRewardText, Text(narrow ? 12 : 14, Mint, TextAnchor.MiddleCenter, true, true));
+     TextAt(new Rect(rewBox.x + 8, rewBox.y + 20, rewBox.width - 16, 54), curseRewardText, Text(narrow ? 11 : 13, Mint, TextAnchor.MiddleCenter, true, true));
     } else if (c.Kind == Kind.Weapon) {
-     TextAt(new Rect(r.x + 14, r.y + 198, r.width - 28, 84), DescribeWeapon(c.Id), Text(narrow ? 14 : 16, White, TextAnchor.MiddleCenter));
+     TextAt(new Rect(r.x + 14, r.y + 198, r.width - 28, 84), PerkFormatting.Colorize(DescribeWeapon(c.Id)), Text(narrow ? 14 : 16, White, TextAnchor.MiddleCenter, false, true, true));
      Round(new Rect(r.x + 12, r.y + 292, r.width - 24, 48), Alpha(Mint, 0.12f));
      TextAt(new Rect(r.x + 16, r.y + 296, r.width - 32, 40), b.Weapons.Count >= b.MaxWeaponSlots ? "Replace one equipped weapon" : "Add to an empty weapon slot", Text(narrow ? 13 : 15, Mint, TextAnchor.MiddleCenter, true));
     } else if (p != null) {
@@ -1185,7 +1195,7 @@ namespace BoplDraft {
       TextAt(new Rect(r.xMax - 86, r.y + 196, 74, 22), "UNIQUE", Text(narrow ? 11 : 13, Gold, TextAnchor.MiddleRight, true, false));
      }
      Round(new Rect(r.x + 12, r.y + 224, r.width - 24, 126), Alpha(rarity, 0.11f));
-     TextAt(new Rect(r.x + 18, r.y + 230, r.width - 36, 114), p.FormatTierSummary(level), Text(narrow ? 14 : 16, White, TextAnchor.MiddleCenter));
+     TextAt(new Rect(r.x + 18, r.y + 230, r.width - 36, 114), PerkFormatting.Colorize(p.FormatTierSummary(level)), Text(narrow ? 14 : 16, White, TextAnchor.MiddleCenter, false, true, true));
     }
 
     Rect select = new Rect(r.x + 12, r.y + 362, r.width - 24, 36);
@@ -1207,16 +1217,20 @@ namespace BoplDraft {
    var parts = new List<string>();
    for (int i = 0; i < b.PendingGuaranteedTargets.Count; i++) {
     string t = b.PendingGuaranteedTargets[i];
-    parts.Add(String.IsNullOrEmpty(t) ? "ANY" : t.ToUpperInvariant());
+    if (!String.IsNullOrEmpty(t) && t.StartsWith("ALL:", StringComparison.OrdinalIgnoreCase)) {
+     parts.Add("ALL " + t.Substring(4).ToUpperInvariant());
+    } else {
+     parts.Add(String.IsNullOrEmpty(t) ? "ANY" : t.ToUpperInvariant());
+    }
    }
-   return "  |  GUARANTEED RARE/UNIQUE: " + String.Join(", ", parts.ToArray()) + "!";
+   return "  |  GUARANTEED: " + String.Join(", ", parts.ToArray()) + "!";
   }
 
   static string FormatCurseReward(PerkDef p, Card c, Build b) {
    if (p == null) return "";
-   if (p.CurseReward == CurseRewardKind.GuaranteedRandomOrGenRareNoWeapons) {
-    string tgt = (c != null && !String.IsNullOrEmpty(c.RewardTarget)) ? c.RewardTarget.ToUpperInvariant() : "RANDOM WEAPON/GENERAL";
-    return "1 guaranteed Rare/Unique for " + tgt + " next draft + no weapons in draft";
+   if (p.CurseReward == CurseRewardKind.GuaranteedWeaponRareNoWeapons) {
+    string tgt = (c != null && !String.IsNullOrEmpty(c.RewardTarget)) ? c.RewardTarget.ToUpperInvariant() : "RANDOM WEAPON";
+    return "1 guaranteed Rare/Unique for " + tgt + " next draft + no weapons";
    }
    if (p.CurseReward == CurseRewardKind.GuaranteedWeaponRareNext) {
     string tgt = (c != null && !String.IsNullOrEmpty(c.RewardTarget)) ? c.RewardTarget.ToUpperInvariant() : "RANDOM WEAPON";
@@ -1233,32 +1247,23 @@ namespace BoplDraft {
 
   void Loadout(Build b) {
    if (IsEcholocationPicker()) {
-    TextAt(new Rect(36, 165, 1208, 48), "Echolocation Bargain: choose a weapon (or General) for a guaranteed Rare/Unique on your next draft.", subtitle);
-    int totalOpts = b.Weapons.Count + 1;
-    float width = totalOpts >= 4 ? 265f : 300f;
-    float gap = 18f;
-    float x = (1280f - totalOpts * width - (totalOpts - 1) * gap) / 2f;
+    TextAt(new Rect(36, 165, 1208, 48), "Echolocation Bargain: choose a weapon — all choices next draft will be for that weapon (Unique > Rare > Common).", subtitle);
+    int totalOpts = b.Weapons.Count;
+    float width = 300f;
+    float gap = 20f;
+    float x = (1280f - totalOpts * width - Math.Max(0, totalOpts - 1) * gap) / 2f;
     for (int i = 0; i < b.Weapons.Count; i++) {
      int slot = i;
      Rect r = new Rect(x + i * (width + gap), 230, width, 280);
      RoundBox(r, CurseBg, focus == i ? Gold : Alpha(CursePurple, 0.55f), 2f);
-     TextAt(new Rect(r.x + 16, r.y + 12, r.width - 32, 26), "EQUIPPED WEAPON", Text(13, CursePurple, TextAnchor.MiddleCenter, true));
+     TextAt(new Rect(r.x + 16, r.y + 12, r.width - 32, 26), "EQUIPPED WEAPON", Text(13, CursePurple, TextAnchor.MiddleCenter, true, false));
      Icon(new Rect(r.center.x - 52, r.y + 48, 104, 104), b.Weapons[i]);
-     TextAt(new Rect(r.x + 12, r.y + 168, r.width - 24, 48), b.Weapons[i], center);
-     if (Action(new Rect(r.x + 18, r.y + 228, r.width - 36, 38), "GUARANTEE", focus == i, true, Gold)) QueueUI(() => Activate(slot));
+     TextAt(new Rect(r.x + 12, r.y + 168, r.width - 24, 48), b.Weapons[i], FitSingleLine(b.Weapons[i], r.width - 28f, 22, 14, White, TextAnchor.MiddleCenter, true));
+     if (Action(new Rect(r.x + 18, r.y + 228, r.width - 36, 38), "CHOOSE WEAPON", focus == i, true, Gold)) QueueUI(() => Activate(slot));
     }
-    int genIdx = b.Weapons.Count;
-    Rect gr = new Rect(x + genIdx * (width + gap), 230, width, 280);
-    RoundBox(gr, CurseBg, focus == genIdx ? Gold : Alpha(CursePurple, 0.55f), 2f);
-    TextAt(new Rect(gr.x + 16, gr.y + 12, gr.width - 32, 26), "GENERAL POOL", Text(13, CursePurple, TextAnchor.MiddleCenter, true));
-    Round(new Rect(gr.center.x - 48, gr.y + 52, 96, 96), Alpha(Gold, 0.16f));
-    TextAt(new Rect(gr.center.x - 48, gr.y + 52, 96, 96), "GEN", Text(28, Gold, TextAnchor.MiddleCenter, true));
-    TextAt(new Rect(gr.x + 12, gr.y + 168, gr.width - 24, 48), "General Perks", center);
-    if (Action(new Rect(gr.x + 18, gr.y + 228, gr.width - 36, 38), "GUARANTEE", focus == genIdx, true, Gold)) QueueUI(() => Activate(genIdx));
-
-    int backIdx = b.Weapons.Count + 1;
+    int backIdx = b.Weapons.Count;
     if (Action(new Rect(490, 535, 300, 48), "BACK TO CARDS", focus == backIdx)) QueueUI(() => Activate(backIdx));
-    TextAt(new Rect(36, 605, 1208, 54), "Your next draft will guarantee at least one Rare or Unique perk for your chosen target.", Text(16, Muted, TextAnchor.MiddleCenter));
+    TextAt(new Rect(36, 605, 1208, 54), "All choices in your next draft will belong to the selected weapon, prioritizing Unique, then Rare, then Common.", Text(16, Muted, TextAnchor.MiddleCenter));
     return;
    }
 
@@ -1738,9 +1743,10 @@ namespace BoplDraft {
      float badgeW = on ? 64f : 74f;
      float nameW = Math.Max(40f, innerW - 68f - badgeW);
      float descW = Math.Max(60f, innerW - 66f);
-     string descText = perk.IsNegative ? (perk.Description + "  |  Reward: " + perk.RewardSummary) : perk.FormatActiveSummary(lvl);
+     string rawDesc = perk.IsNegative ? (perk.Description + "  |  Reward: " + perk.RewardSummary) : perk.FormatActiveSummary(lvl);
+     string descText = PerkFormatting.Colorize(rawDesc);
      GUIStyle nameSt = Text(14, White, TextAnchor.UpperLeft, true, true);
-     GUIStyle descSt = Text(12, White, TextAnchor.UpperLeft, false, true);
+     GUIStyle descSt = Text(12, White, TextAnchor.UpperLeft, false, true, true);
      float nameH = Math.Max(20f, nameSt.CalcHeight(new GUIContent(perk.Name), nameW));
      float descH = Math.Max(18f, descSt.CalcHeight(new GUIContent(descText), descW));
      float rh = Math.Max(56f, 7f + nameH + 3f + descH + 8f);
@@ -1795,7 +1801,7 @@ namespace BoplDraft {
       float nameH = rowNameHs[k];
       float descH = rowDescHs[k];
       TextAt(new Rect(row.x + 58, row.y + 7, Math.Max(40f, row.width - 68f - badgeW), nameH + 2f), perk.Name, Text(14, effectiveCol, TextAnchor.UpperLeft, true, true));
-      TextAt(new Rect(row.x + 58, row.y + 7 + nameH + 3f, Math.Max(60f, row.width - 66f), descH + 4f), rowDescs[k], Text(12, on ? White : Muted, TextAnchor.UpperLeft, false, true));
+      TextAt(new Rect(row.x + 58, row.y + 7 + nameH + 3f, Math.Max(60f, row.width - 66f), descH + 4f), rowDescs[k], Text(12, on ? White : Muted, TextAnchor.UpperLeft, false, true, true));
       curY += rh + rowGap;
      }
     }
@@ -1885,7 +1891,7 @@ namespace BoplDraft {
     RoundBox(sr, locked ? Alpha(Coral, 0.16f) : Alpha(Ink, 0.85f), locked ? Alpha(Coral, 0.5f) : Alpha(Mint, 0.45f), 1.2f);
     if (s < b.Weapons.Count) {
      Icon(new Rect(sr.x + 5, sr.y + 6, 30, 30), b.Weapons[s]);
-     TextAt(new Rect(sr.x + 38, sr.y, sr.width - 62, sr.height), b.Weapons[s], Text(12, White, TextAnchor.MiddleLeft, true));
+     TextAt(new Rect(sr.x + 38, sr.y, sr.width - 64, sr.height), b.Weapons[s], FitSingleLine(b.Weapons[s], Math.Max(20f, sr.width - 66f), 12, 9, White, TextAnchor.MiddleLeft, true));
      if (Action(new Rect(sr.xMax - 24, sr.y + 10, 20, 24), "X", false, true, Coral)) {
       b.Weapons.RemoveAt(s);
       break;
@@ -1908,7 +1914,7 @@ namespace BoplDraft {
     bool eq = b.Equipped(wName);
     RoundBox(wr, eq ? Color.Lerp(CardBg, Mint, 0.25f) : Alpha(Ink, 0.72f), eq ? Mint : Alpha(Muted, 0.25f), eq ? 1.5f : 1f);
     Icon(new Rect(wr.x + 4, wr.y + 4, 26, 26), wName);
-    TextAt(new Rect(wr.x + 33, wr.y, wr.width - 36, wr.height), wName, Text(11, eq ? Mint : White, TextAnchor.MiddleLeft, eq));
+    TextAt(new Rect(wr.x + 33, wr.y, wr.width - 36, wr.height), wName, FitSingleLine(wName, Math.Max(24f, wr.width - 38f), 11, 9, eq ? Mint : White, TextAnchor.MiddleLeft, eq));
     if (GUI.Button(wr, GUIContent.none, GUIStyle.none)) {
      if (eq) {
       b.Weapons.RemoveAll(x => String.Equals(x, wName, StringComparison.OrdinalIgnoreCase));
@@ -1981,7 +1987,7 @@ namespace BoplDraft {
    float fx = rightPane.x + 12f;
    for (int i = 0; i < filters.Count; i++) {
     string f = filters[i];
-    float fw = Math.Max(68f, f.Length * 7.8f + 16f);
+    float fw = Math.Max(72f, f.Length * 8.4f + 22f);
     if (fx + fw > rightPane.xMax - 12f) break;
     Color chipCol = f == "CURSES" ? CursePurple : Gold;
     if (Action(new Rect(fx, rightPane.y + 10, fw, 28), f.ToUpperInvariant(), sandboxFilter == f, true, chipCol)) {
@@ -2003,7 +2009,7 @@ namespace BoplDraft {
    }
 
    Rect pScrollRect = new Rect(rightPane.x + 10, rightPane.y + 46, rightPane.width - 20, rightPane.height - 56);
-   float prH = 52f, prGap = 5f;
+   float prH = 60f, prGap = 5f;
    float pContentH = Math.Max(pScrollRect.height, filtered.Count * (prH + prGap) + 6f);
    sandboxPerkScroll = GUI.BeginScrollView(pScrollRect, sandboxPerkScroll, new Rect(0, 0, pScrollRect.width - 18, pContentH));
    float pInnerW = pScrollRect.width - 20f;
@@ -2015,19 +2021,20 @@ namespace BoplDraft {
     Rect rr = new Rect(0, i * (prH + prGap), pInnerW, prH);
     RoundBox(rr, lvl > 0 ? Color.Lerp(CardBg, rc, 0.16f) : Alpha(Ink, 0.72f), lvl > 0 ? rc : Alpha(Muted, 0.22f), lvl > 0 ? 1.5f : 1f);
 
-    Rect ib = new Rect(rr.x + 8, rr.y + 8, 36, 36);
+    Rect ib = new Rect(rr.x + 8, rr.y + 12, 36, 36);
     RoundBox(ib, Alpha(Ink, 0.90f), Alpha(rc, 0.55f), 1.2f);
     if (perk.IsNegative && devilEmblemTex != null) GUI.DrawTexture(new Rect(ib.x + 3, ib.y + 3, 30, 30), devilEmblemTex);
     else if (perk.Weapon != null) Icon(new Rect(ib.x + 3, ib.y + 3, 30, 30), perk.Weapon);
-    else TextAt(ib, "GEN", Text(11, rc, TextAnchor.MiddleCenter, true));
+    else TextAt(ib, "GEN", Text(11, rc, TextAnchor.MiddleCenter, true, false));
 
-    TextAt(new Rect(rr.x + 52, rr.y + 4, rr.width - 205, 20), perk.Name + "  (" + (perk.IsNegative ? "Devil's Bargain" : perk.Rarity.ToString()) + ")", Text(13, rc, TextAnchor.MiddleLeft, true));
-    string sbDesc = perk.IsNegative ? (perk.Description + " | Reward: " + perk.RewardSummary) : (lvl > 0 ? perk.FormatActiveSummary(lvl) : perk.Description);
-    TextAt(new Rect(rr.x + 52, rr.y + 24, rr.width - 205, 24), sbDesc, Text(11, lvl > 0 ? White : Muted, TextAnchor.MiddleLeft));
+    string nameLine = perk.Name + "  (" + (perk.IsNegative ? "Devil's Bargain" : perk.Rarity.ToString()) + ")";
+    TextAt(new Rect(rr.x + 52, rr.y + 4, rr.width - 205, 20), nameLine, FitSingleLine(nameLine, Math.Max(80f, rr.width - 210f), 13, 10, rc, TextAnchor.MiddleLeft, true));
+    string sbRaw = perk.IsNegative ? (perk.Description + " | Reward: " + perk.RewardSummary) : (lvl > 0 ? perk.FormatActiveSummary(lvl) : perk.Description);
+    TextAt(new Rect(rr.x + 52, rr.y + 24, rr.width - 205, 32), PerkFormatting.Colorize(sbRaw), Text(11, lvl > 0 ? White : Muted, TextAnchor.UpperLeft, false, true, true));
 
     // - / LVL / + buttons
     float ctlX = rr.xMax - 142f;
-    if (Action(new Rect(ctlX, rr.y + 11, 34, 30), "-", false, lvl > 0, Coral)) {
+    if (Action(new Rect(ctlX, rr.y + 15, 34, 30), "-", false, lvl > 0, Coral)) {
      if (lvl <= 1) {
       b.Levels.Remove(perk.Id);
       b.CurseRounds.Remove(perk.Id);
@@ -2036,9 +2043,9 @@ namespace BoplDraft {
      b.TrimWeaponSlots();
     }
     string lvText = lvl == 0 ? "0" : (perk.IsNegative ? (b.CurseRemainingRounds(perk.Id) + "R") : (perk.Rarity == Rarity.Unique ? "ON" : (perk.Rarity == Rarity.Rare ? (lvl + "/3") : ("L" + lvl))));
-    Round(new Rect(ctlX + 38, rr.y + 11, 56, 30), Alpha(Ink, 0.85f));
-    TextAt(new Rect(ctlX + 38, rr.y + 11, 56, 30), lvText, Text(13, lvl > 0 ? (perk.IsNegative ? CursePurple : Mint) : Muted, TextAnchor.MiddleCenter, true));
-    if (Action(new Rect(ctlX + 98, rr.y + 11, 34, 30), "+", false, lvl < maxT, Mint)) {
+    Round(new Rect(ctlX + 38, rr.y + 15, 56, 30), Alpha(Ink, 0.85f));
+    TextAt(new Rect(ctlX + 38, rr.y + 15, 56, 30), lvText, Text(13, lvl > 0 ? (perk.IsNegative ? CursePurple : Mint) : Muted, TextAnchor.MiddleCenter, true, false));
+    if (Action(new Rect(ctlX + 98, rr.y + 15, 34, 30), "+", false, lvl < maxT, Mint)) {
      // Auto-clear mutually exclusive partner in sandbox so switching is effortless!
      if (!String.IsNullOrEmpty(perk.ExclusiveGroup)) {
       var toRemove = b.Levels.Keys.Where(k => {

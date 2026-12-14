@@ -299,11 +299,11 @@ namespace BoplDraft {
    if (!hooksReady || GameLobby.isPlayingAReplay) return true;
    if (__instance != null && __instance.teamColors != null) CachedTeamColors = __instance.teamColors;
    if (GameLobby.isOnlineGame) {
-    if (Match != null) { ResetRoundState(); ApplyLoadouts(); return true; }
+    if (Match != null) { HideNativeWinScreen(); ResetRoundState(); ApplyLoadouts(); return true; }
     return true;
    }
    if (!Enabled.Value && !SandboxMode) return true;
-   if (Match != null) { ResetRoundState(); ApplyLoadouts(); return true; }
+   if (Match != null) { HideNativeWinScreen(); ResetRoundState(); ApplyLoadouts(); return true; }
    if (initialSpawnAttempted) return true;
    if (!armed && !GameSession.IsInitialized()) return true;
    initialSpawnAttempted = true;
@@ -336,7 +336,10 @@ namespace BoplDraft {
     Match = new Engine(draftDefs, Catalog.Perks, draftSeed, Math.Max(1, Math.Min(30, Goal.Value)));
     // Local PvP shares one screen -> disable client-sided visual curses!
     Match.AllowClientSidedCurses = false;
-    foreach (var p in players.OrderBy(x => x.Id)) Match.Add(p.Id, p.Team);
+    foreach (var p in players.OrderBy(x => x.Id)) {
+     var b = Match.Add(p.Id, p.Team);
+     b.SteamId = p.steamId.Value;
+    }
     delayedSpawn = __instance;
     if (PendingSaveLoad) {
      PendingSaveLoad = false;
@@ -524,6 +527,38 @@ namespace BoplDraft {
    }
   }
 
+  internal static void SyncBuildSteamIdsFromUnityPlayers() {
+   if (Match == null) return;
+   var list = PlayerHandler.Get() != null ? PlayerHandler.Get().PlayerList() : null;
+   if (list == null) return;
+   for (int i = 0; i < list.Count; i++) {
+    var p = list[i];
+    Build b;
+    if (p != null && Match.Builds.TryGetValue(p.Id, out b) && b != null && p.steamId.Value != 0UL) {
+     b.SteamId = p.steamId.Value;
+    }
+   }
+  }
+
+  internal static void HideNativeWinScreen() {
+   try {
+    if (WinnerTriangleCanvas.instance != null) WinnerTriangleCanvas.instance.gameObject.SetActive(false);
+    var stats = UnityEngine.Object.FindObjectsOfType<CharacterStatsList>();
+    for (int i = 0; i < stats.Length; i++) {
+     if (stats[i] != null && stats[i].gameObject.activeSelf) stats[i].gameObject.SetActive(false);
+    }
+    var gsh = UnityEngine.Object.FindObjectOfType<GameSessionHandler>();
+    if (gsh != null) {
+     var wtF = AccessTools.Field(typeof(GameSessionHandler), "winnerTriangle");
+     var wtcF = AccessTools.Field(typeof(GameSessionHandler), "winnerTriangleCanvas");
+     var wt = wtF != null ? wtF.GetValue(gsh) as GameObject : null;
+     var wtc = wtcF != null ? wtcF.GetValue(gsh) as GameObject : null;
+     if (wt != null && wt.activeSelf) wt.SetActive(false);
+     if (wtc != null && wtc.activeSelf) wtc.SetActive(false);
+    }
+   } catch { }
+  }
+
   internal static void SyncMatchStatsFromUnityPlayers() {
    if (Match == null) return;
    var list = PlayerHandler.Get() != null ? PlayerHandler.Get().PlayerList() : null;
@@ -532,6 +567,7 @@ namespace BoplDraft {
     var p = list[i];
     Build b;
     if (!Match.Builds.TryGetValue(p.Id, out b)) continue;
+    if (p.steamId.Value != 0UL) b.SteamId = p.steamId.Value;
     b.Kills = Math.Max(b.Kills, p.Kills);
     b.Deaths = Math.Max(b.Deaths, p.Deaths);
    }
@@ -581,7 +617,9 @@ namespace BoplDraft {
    if (Online) { DraftNet.RequestReadyContinue(forceStart); return; }
    try {
     if (State == DraftPhase.Complete) { transitioning = true; GameSessionHandler.LoadAbilitySelectScene(); Reset(); return; }
+    SyncBuildSteamIdsFromUnityPlayers();
     if (!SandboxMode && Match.Rounds >= 1) MatchSaveManager.SaveRoundSnapshot(Match);
+    HideNativeWinScreen();
     ApplyLoadouts();
     State = DraftPhase.Fighting;
     if (delayedSpawn != null) { var h = delayedSpawn; delayedSpawn = null; startSpawn.Invoke(h, null); }
@@ -618,6 +656,7 @@ namespace BoplDraft {
      return;
     }
     if (Online) { DraftNet.OnLocalResultsReady(winner); return; }
+    HideNativeWinScreen();
     FinishRound(winner);
    } catch (Exception e) { Error(e); Reset(); initialSpawnAttempted = true; }
   }
@@ -641,6 +680,7 @@ namespace BoplDraft {
 
   public static void AfterSpawn() {
    if (!Active || Match == null) return;
+   HideNativeWinScreen();
    roundStartedAt = Time.realtimeSinceStartup;
    PerkRuntime.EnsureTicker();
    try {

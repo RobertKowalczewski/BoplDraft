@@ -1232,22 +1232,22 @@ namespace BoplDraft {
     return;
    }
 
-   // Wandering Mines Unique: float freely & wander aimlessly around the map
+   // Wandering Mines Unique: 3x faster (13.5), truly random directions (no center bias!), allowed to wander off-screen!
    if (PerkRuntime.Has(pid, "mine_wander")) {
     body.gravityScale = Fix.Zero;
     int id = __instance.GetInstanceID();
     Fix timer;
     PerkRuntime.MineWanderTimer.TryGetValue(id, out timer);
     timer -= __0;
-    Vec2 wp;
-    if (timer <= Fix.Zero || !PerkRuntime.MineWanderTarget.TryGetValue(id, out wp) || Vec2.SqrMagnitude(wp - body.position) < (Fix)4L) {
-     wp = new Vec2(Updater.RandomFix((Fix)(-32L), (Fix)32L), Updater.RandomFix(SceneBounds.WaterHeight + (Fix)6L, (Fix)22L));
-     PerkRuntime.MineWanderTarget[id] = wp;
-     timer = (Fix)2.5;
+    Vec2 dir;
+    if (timer <= Fix.Zero || !PerkRuntime.MineWanderTarget.TryGetValue(id, out dir) || dir == Vec2.zero) {
+     Fix ang = Updater.RandomFix(Fix.Zero, Fix.PiTimes2);
+     dir = new Vec2(ang);
+     PerkRuntime.MineWanderTarget[id] = dir;
+     timer = Updater.RandomFix((Fix)0.8, (Fix)2.2);
     }
     PerkRuntime.MineWanderTimer[id] = timer;
-    Vec2 dir = Vec2.NormalizedSafe(wp - body.position);
-    body.velocity = Vec2.Lerp(body.velocity, dir * (Fix)4.5, (Fix)0.08);
+    body.velocity = Vec2.Lerp(body.velocity, dir * (Fix)13.5, (Fix)0.12);
    }
   }
 
